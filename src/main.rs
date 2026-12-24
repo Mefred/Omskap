@@ -100,6 +100,18 @@ impl Desk {
                             }
                             _ => previous.context("Create or open a project first")?,
                         };
+                        if action == "Trace" {
+                            let input = dialog(&[
+                                "--entry",
+                                "--text=Up to 6 integers, @ for a buffer. Add : then up to 64 words.",
+                                "--entry-text",
+                                "1 2 3",
+                            ])?;
+                            let case = omskap_core::probe::Case::parse(&input)?;
+                            let report = omskap_core::probe::trace(&project, addr, &case)?;
+                            let _ = tx.send(Event::Detail(addr, report));
+                            return Ok((project, "Trace saved • Discover to merge edges".into()));
+                        }
                         if action == "SSA" {
                             let f = project
                                 .data
@@ -561,6 +573,7 @@ impl Render for Desk {
                     cx,
                 ))
                 .flex_wrap()
+                .child(button("Trace", cx))
                 .child(caption(format!("BLOCKS   {}", blocks.len())))
                 .child(block_link("All".into(), None, cx));
             if let Some(block) = blocks
@@ -632,7 +645,7 @@ impl Render for Desk {
                         .flex_1()
                         .min_h_0()
                         .child(pane("ASSEMBLY", asm))
-                        .child(if let Some((_,text))=detail{pane("SSA   /   STATE TRANSFERS", text.to_string())}else{pane("MACHINE IR   /   CFG", ir)}),
+                        .child(if let Some((_,text))=detail{pane("SSA   /   TRACE", text.to_string())}else{pane("MACHINE IR   /   CFG", ir)}),
                 )
                 .child(
                     row()

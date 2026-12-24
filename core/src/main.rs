@@ -3,7 +3,7 @@ use omskap_core::*;
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().context(
-        "new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | show/ssa/cfg/source/validate/export/ai DIR HEX",
+        "new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | trace DIR HEX [ARGS : WORDS] | show/ssa/cfg/source/validate/export/ai DIR HEX",
     )?;
     let dir = args.next().context("Missing project directory")?.into();
     let mut p = if cmd == "new" {
@@ -14,6 +14,23 @@ fn main() -> Result<()> {
     } else {
         Project::open(dir)?
     };
+    if cmd == "trace" {
+        let address = u64::from_str_radix(
+            args.next()
+                .context("Expected hex address")?
+                .trim_start_matches("0x"),
+            16,
+        )?;
+        print!(
+            "{}",
+            probe::trace(
+                &p,
+                address,
+                &probe::Case::parse(&args.collect::<Vec<_>>().join(" "))?
+            )?
+        );
+        return Ok(());
+    }
     if matches!(cmd.as_str(), "cfg" | "source" | "ssa") {
         let address = u64::from_str_radix(
             args.next()

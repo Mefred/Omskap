@@ -12,6 +12,7 @@ pub mod ai;
 pub mod cfg;
 pub mod leaf;
 pub mod native;
+pub mod probe;
 mod process;
 pub mod program;
 mod scalar;
@@ -183,6 +184,8 @@ impl Project {
         let mut queue = VecDeque::from([(file.entry(), "entry")]);
         queue.extend(names.keys().map(|&a| (a, "symbol")));
         queue.extend(unwind::candidates(&file));
+        let observed = probe::observed(self)?;
+        queue.extend(observed.values().flatten().map(|&a| (a, "emulated call")));
         let mut dirty = BTreeSet::new();
         let mut seen = BTreeSet::new();
         while let Some((address, evidence)) = queue.pop_front() {
@@ -299,11 +302,28 @@ impl Project {
                     }
                 }
             }
+            let mut dynamic = BTreeSet::new();
+            if !observed.is_empty() {
+                for i in &f.code {
+                    if let Some(targets) = observed.get(&i.ip) {
+                        for &target in targets {
+                            if at(target).is_some() {
+                                dynamic.insert(target);
+                                if f.calls.insert(target) {
+                                    dirty.insert(address);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let inferred: BTreeSet<_> = f.inferred_calls.values().copied().collect();
             queue.extend(f.calls.iter().map(|&a| {
                 (
                     a,
-                    if inferred.contains(&a) {
+                    if dynamic.contains(&a) {
+                        "emulated call"
+                    } else if inferred.contains(&a) {
                         "SSA indirect call"
                     } else {
                         "direct call"

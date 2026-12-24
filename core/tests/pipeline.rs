@@ -643,3 +643,22 @@ fn constant_targets_cross_joins_and_resume_truncated_blocks() -> Result<()> {
     assert!(g.listing().contains("Branch"));
     Ok(())
 }
+
+#[test]
+#[ignore = "requires requirements-trace.txt"]
+fn observed_indirect_edges_extend_the_persistent_graph() -> Result<()> {
+    use omskap_core::probe::{Case, trace};
+    let (_dir, mut p) = build_fixture(false, "dispatch.S");
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    assert!(p.data.functions[&entry].calls.is_empty());
+    for i in [0, 7] {
+        let result = trace(&p, entry, &Case::parse(&i.to_string())?)?;
+        assert!(result.contains("call "));
+    }
+    p.discover(|_, _| true)?;
+    let p = Project::open(p.dir)?;
+    assert_eq!(p.data.functions[&entry].calls.len(), 2);
+    assert_eq!(p.data.functions.len(), 3);
+    Ok(())
+}
