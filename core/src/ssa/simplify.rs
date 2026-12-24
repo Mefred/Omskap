@@ -66,6 +66,10 @@ impl Block {
     fn roots(&mut self, mut visit: impl FnMut(&mut Id)) {
         self.outputs.values_mut().for_each(&mut visit);
         match &mut self.exit {
+            Exit::System { number, argument } => {
+                visit(number);
+                visit(argument);
+            }
             Exit::Jump(_) => (),
             Exit::Branch { condition: id, .. }
             | Exit::Call { target: id, .. }

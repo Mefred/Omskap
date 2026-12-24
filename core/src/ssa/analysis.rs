@@ -82,7 +82,7 @@ impl Graph {
                     state.clear();
                     vec![resume]
                 }
-                Exit::Return(_) | Exit::Indirect(_) => vec![],
+                Exit::System { .. } | Exit::Return(_) | Exit::Indirect(_) => vec![],
             };
             result.insert(ip, vals);
             for next in edges {

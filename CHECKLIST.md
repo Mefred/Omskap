@@ -28,6 +28,7 @@
 - [x] Selected legacy XMM moves, logic, shuffles and packed 64-bit arithmetic. Differential tests cover overlapping vector loads and stores, an alignment failure, directional REP copies and register alias updates.
 - [x] Worklist constant propagation and bounded local sets for register calls and read-only pointer tables. Cross-entry branch dependencies tested with separate unwind records and a shared return address.
 - [x] Unicorn ELF probes capture paths, RAX, buffer changes and observed call pairs. A later discovery pass merges dynamic targets into the saved graph.
+- [x] SSA process rebuild from a fixed-address ELF entry with loops, calls and proven exit or exit_group. Checked against emulation and trusted fixture executions at both optimization levels. Non-exit services fail preflight.
 - [x] Static SSA runner generation with six SysV integer arguments, direct and indirect calls, branches, loops, recursion, mutable buffers and read-only ELF data. Compared against Unicorn on 97 cases per successful export.
 - [x] Stripped GCC fixtures at -O0 and -O2 cover recursive partition sorting, indexed mutation, nested calls, double-width arithmetic, signed quotient and remainder. Detached runners execute after input deletion.
 - [x] GPUI and CLI expose SSA, tracing, export, coverage and profile choice. Verified GPUI SSA export and coverage under Xvfb. Local coverage figures and limitations are in README.
@@ -42,8 +43,7 @@
 - [ ] OpenAI Responses API transport implemented. Live credentials and streaming unverified. Per-project model, effort, output limit and optional estimated budget. One GUI operation at a time. No automatic retries or provider-wide limiter. Cancellation waits for stream activity.
 - [ ] Structured drafts remain review-only. Historical drafts are retained in SQLite. Need version selection, diff, validation, acceptance and rollback. Neighbor summaries are available without a recovered type system.
 - [ ] CPU target toggle and optimization level affect GCC. Meteor Lake uses an approximate tune. Graphics selections are descriptive. No performance guarantee or statistical benchmark suite.
-- [ ] Basic validation covers scalar u32 and four-word buffers. SSA validation compares RAX and 256 bytes under bounded deterministic inputs. Process checks cover exit and captured output only for the narrow startup contract. No general memory, side-effect or resource comparison.
-
+- [ ] Basic validation covers scalar u32 and four-word buffers. SSA validation compares RAX and 256 bytes under bounded deterministic inputs. Process checks cover exit and captured output only for the basic startup contract and input-independent SSA exit programs. No general memory, side-effect or resource comparison.
 - [ ] Runtime probes are bounded function emulation. Full process tracing, saturation thresholds, dynamic loading, general indirect jumps and automated input exploration remain open.
 - [ ] SSA handles selected integer and vector operations. Missing forms, undefined flags, stack unwinding, ABI recovery, TLS initialization and general memory regions limit compilation.
 

@@ -592,6 +592,12 @@ impl Builder {
                 self.push(ret)?;
                 return Ok(Some(Exit::Call { target, resume }));
             }
+            M::Syscall => {
+                return Ok(Some(Exit::System {
+                    number: self.reg(R::RAX)?,
+                    argument: self.reg(R::RDI)?,
+                }));
+            }
             M::Ret if i.op_count() == 0 => return Ok(Some(Exit::Return(self.pop()?))),
             M::Jmp if i.is_jmp_short_or_near() => {
                 return Ok(Some(Exit::Jump(i.near_branch_target())));

@@ -52,6 +52,13 @@ pub struct Trace {
     pub results: Vec<Outcome>,
 }
 pub fn run(p: &Project, entry: u64, cases: &[Case], trace: bool) -> Result<Trace> {
+    execute(p, entry, cases, trace, false)
+}
+pub(crate) fn process_exit(p: &Project) -> Result<u8> {
+    let result = execute(p, p.config.entry, &[Case::default()], false, true)?;
+    Ok(result.results[0].result.try_into()?)
+}
+fn execute(p: &Project, entry: u64, cases: &[Case], trace: bool, process: bool) -> Result<Trace> {
     ensure!(
         p.config.format == "Elf" && p.data.functions.contains_key(&entry),
         "Expected discovered ELF function"
@@ -73,7 +80,9 @@ pub fn run(p: &Project, entry: u64, cases: &[Case], trace: bool) -> Result<Trace
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let data = serde_json::to_vec(&serde_json::json!({"entry":entry,"trace":trace,"cases":cases}))?;
+    let data = serde_json::to_vec(
+        &serde_json::json!({"entry":entry,"trace":trace,"cases":cases,"process":process}),
+    )?;
     let sent = child.stdin.take().unwrap().write_all(&data);
     let out = child.wait_with_output()?;
     let err = String::from_utf8_lossy(&out.stderr);

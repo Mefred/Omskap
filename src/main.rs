@@ -190,8 +190,12 @@ impl Desk {
                                 p.save()?;
                                 msg = "Saved".into()
                             }
-                            "Rebuild program" | "Export" | "Validate" => {
+                            "SSA program" | "Rebuild program" | "Export" | "Validate" => {
                                 let (result, success) = match action {
+                                    "SSA program" => (
+                                        omskap_core::ssa::backend::rebuild(p),
+                                        "SSA process rebuilt • exit and output match",
+                                    ),
                                     "Rebuild program" => (
                                         native::rebuild(p),
                                         "Program rebuilt • exit and output match",
@@ -651,6 +655,9 @@ impl Render for Desk {
                 .flex_wrap()
                 .child(button("Trace", cx))
                 .when(c.format == "Elf", |r| r.child(button("SSA export", cx)))
+                .when(entry && c.format == "Elf", |r| {
+                    r.child(button("SSA program", cx))
+                })
                 .child(caption(format!("BLOCKS   {}", blocks.len())))
                 .child(block_link("All".into(), None, cx));
             if let Some(block) = blocks
@@ -749,7 +756,7 @@ impl Render for Desk {
                                 }
                                 Err(e) => match (&self.startup,entry){
                                     (Some(Ok(code)),true)=>code.clone(),
-                                    (Some(Err(reason)),true)=>format!("Program unavailable • {reason}\n\nBasic export unavailable • {e:#}"),
+                                    (Some(Err(reason)),true)=>format!("Basic startup unavailable • {reason}\n\nBasic export unavailable • {e:#}"),
                                     _=>format!("Unavailable • {e:#}"),
                                 },
                             },

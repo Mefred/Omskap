@@ -80,6 +80,10 @@ pub struct Value {
 }
 #[derive(Clone, Copy, Debug, Serialize, Hash, PartialEq, Eq)]
 pub enum Exit {
+    System {
+        number: Id,
+        argument: Id,
+    },
     Jump(u64),
     Branch {
         condition: Id,
@@ -184,6 +188,7 @@ impl Graph {
                 writeln!(s, "  out[{slot}] = %{id}").unwrap();
             }
             let exit = match b.exit {
+                Exit::System { number, argument } => format!("System %{number}, arg0 %{argument}"),
                 Exit::Jump(t) => format!("Jump bb_{t:x}"),
                 Exit::Branch {
                     condition,

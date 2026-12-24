@@ -98,6 +98,19 @@ cc -O2 -nostdlib -static -s -fcf-protection=none -Wl,-e,score fixtures/score.c -
 target/debug/omskap-core new /tmp/score-project /tmp/score
 ```
 
+### Rebuild a freestanding exit-only program
+
+Select the ELF entry and choose **SSA program**, or use the following commands with Unicorn installed.
+
+```sh
+cc -nostdlib -static -s fixtures/process.S -o /tmp/loop-entry
+target/debug/omskap-core new /tmp/entry-project /tmp/loop-entry
+target/debug/omskap-core ssa-rebuild /tmp/entry-project
+/tmp/entry-project/process-*-hybrid-O3 || test "$?" -eq 60
+```
+
+This path starts at a fixed-address ELF entry, links its supported SSA blocks and calls, and translates Linux exit or exit_group into a return from the generated main. Each system transfer must have a statically known exit service number. The program can compute its status at runtime. Unicorn intercepts the exit without forwarding any system calls. Publication requires the same eight-bit status and empty stdout and stderr. Only use programs independent of initial register contents and process inputs. The guest starts with zeroed general registers except for a 16-byte-aligned stack pointer above a zeroed stack. There is no argc, argv, environment, auxiliary vector, writable image data, TLS, dynamic loading or general I/O. Function mode continues to reject system transfers.
+
 ### Rebuild the fixture as a program
 
 Select the entry address and click **Rebuild program**. For tiny.S the output takes no input, prints nothing and exits with code 34. **Export** on a supported function instead produces a decimal command-line adapter.

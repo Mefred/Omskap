@@ -1003,3 +1003,58 @@ fn tail_links_reuse_the_return_address() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires requirements-trace.txt"]
+fn ssa_process_links_loops_and_matches_real_exit_without_arguments() -> Result<()> {
+    for (name, expected) in [("tiny.S", 34), ("process.S", 60)] {
+        let (dir, mut p) = build_fixture(false, name);
+        p.discover(|_, _| true)?;
+        let original = Command::new(dir.path().join("input")).output()?;
+        assert_eq!(original.status.code(), Some(expected));
+        for optimize in [false, true] {
+            p.config.optimize = optimize;
+            omskap_core::ssa::backend::rebuild(&mut p)?;
+            let path = p
+                .dir
+                .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+            let output = Command::new(path).output()?;
+            assert_eq!(output.status.code(), original.status.code());
+            assert_eq!(output.stdout, original.stdout);
+            assert_eq!(output.stderr, original.stderr);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn process_compiler_refuses_non_exit_services_before_running() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "nonexit.S");
+    p.discover(|_, _| true)?;
+    let err = omskap_core::ssa::backend::rebuild(&mut p).unwrap_err();
+    assert!(err.to_string().contains("proven Linux exit"), "{err:#}");
+    assert!(p.data.runs.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires requirements-trace.txt"]
+fn function_mode_refuses_process_exit() -> Result<()> {
+    use omskap_core::{probe, ssa};
+    let (_dir, mut p) = build_fixture(false, "process.S");
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    assert!(
+        ssa::backend::source(&p, entry)
+            .unwrap_err()
+            .to_string()
+            .contains("function mode")
+    );
+    assert!(
+        probe::trace(&p, entry, &Default::default())
+            .unwrap_err()
+            .to_string()
+            .contains("System calls")
+    );
+    Ok(())
+}

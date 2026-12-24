@@ -88,6 +88,10 @@ fn emit(text: &mut String, b: &Block) -> Result<()> {
         writeln!(text, "  s[{slot}] = v{id};")?;
     }
     match b.exit {
+        Exit::System { number, argument } => writeln!(
+            text,
+            "  if(v{number}!=60 && v{number}!=231) abort(); return v{argument}&255;"
+        )?,
         Exit::Jump(t) => writeln!(text, "  pc = {t}ULL;")?,
         Exit::Branch {
             condition,
@@ -97,7 +101,7 @@ fn emit(text: &mut String, b: &Block) -> Result<()> {
         Exit::Indirect(id) | Exit::Call { target: id, .. } => writeln!(text, "  pc = v{id};")?,
         Exit::Return(id) => writeln!(
             text,
-            "  pc = v{id}; if(pc==STOP && s[5]==STACK+65536) return s[1];"
+            "  pc = v{id}; if(!PROCESS && pc==STOP && s[5]==STACK+65536) return s[1];"
         )?,
     }
     writeln!(text, "  break;\n}}")?;
@@ -105,6 +109,10 @@ fn emit(text: &mut String, b: &Block) -> Result<()> {
 }
 
 pub fn source(p: &Project, root: u64) -> Result<String> {
+    unit(p, root, false)
+}
+
+fn unit(p: &Project, root: u64, process: bool) -> Result<String> {
     use object::{Object, ObjectSection};
     ensure!(
         p.config.format == "Elf" && p.config.target == "Linux x86-64",
@@ -112,7 +120,22 @@ pub fn source(p: &Project, root: u64) -> Result<String> {
     );
     let input = p.input()?;
     let file = object::File::parse(&*input)?;
-    let mut text = String::from(include_str!("runtime.c"));
+    if process {
+        use object::read::elf::{ElfFile64, ProgramHeader};
+        use object::{LittleEndian, elf};
+        let image = ElfFile64::<LittleEndian>::parse(&input)?;
+        ensure!(
+            file.kind() == object::ObjectKind::Executable
+                && file.entry() == root
+                && image.elf_program_headers().iter().all(|ph| !matches!(
+                    ph.p_type(LittleEndian),
+                    elf::PT_INTERP | elf::PT_DYNAMIC | elf::PT_TLS
+                )),
+            "Requires a fixed-address static ELF without dynamic loading or TLS"
+        );
+    }
+    let mut text = format!("#define PROCESS {}\n", process as u8);
+    text.push_str(include_str!("runtime.c"));
     let tables = tables::tables(&file)?;
     ensure!(
         tables.values().map(|bytes| bytes.len()).sum::<usize>() <= 1024 * 1024,
@@ -139,7 +162,7 @@ pub fn source(p: &Project, root: u64) -> Result<String> {
     writeln!(
         text,
         "static U recovered(const U a[6]) {{ U s[57]={{0}},pc={root}ULL;
-    s[8]=a[0];s[7]=a[1];s[3]=a[2];s[2]=a[3];s[9]=a[4];s[10]=a[5];s[5]=STACK+65528;
+    s[8]=a[0];s[7]=a[1];s[3]=a[2];s[2]=a[3];s[9]=a[4];s[10]=a[5];s[5]=STACK+(PROCESS?65536:65528);
     for(unsigned fuel=50000;fuel;--fuel) switch(pc) {{"
     )?;
     let mut todo = vec![root];
@@ -147,6 +170,7 @@ pub fn source(p: &Project, root: u64) -> Result<String> {
     let mut labels = BTreeSet::new();
     let mut required = BTreeSet::new();
     let mut instructions = 0;
+    let mut has_exit = false;
     while let Some(ip) = todo.pop() {
         if !seen.insert(ip) {
             continue;
@@ -177,6 +201,11 @@ pub fn source(p: &Project, root: u64) -> Result<String> {
         }
         todo.extend(f.calls.iter().copied());
         todo.extend(g.call_targets().values().copied());
+        let constants = if process {
+            g.constants()
+        } else {
+            Default::default()
+        };
         for b in g.blocks.values() {
             ensure!(
                 labels.insert(b.address),
@@ -184,6 +213,18 @@ pub fn source(p: &Project, root: u64) -> Result<String> {
                 b.address
             );
             match b.exit {
+                Exit::System { number, .. } => {
+                    ensure!(process, "System transfer in function mode");
+                    ensure!(
+                        matches!(
+                            constants.get(&b.address).and_then(|v| v[number]),
+                            Some(60 | 231)
+                        ),
+                        "Expected proven Linux exit or exit_group in block {:x}",
+                        b.address
+                    );
+                    has_exit = true;
+                }
                 Exit::Jump(t) => {
                     required.insert(t);
                 }
@@ -200,10 +241,11 @@ pub fn source(p: &Project, root: u64) -> Result<String> {
             emit(&mut text, b)?;
         }
     }
+    ensure!(!process || has_exit, "No reachable exit syscall");
     if let Some(target) = required.difference(&labels).next() {
         bail!("Unresolved successor {target:x}")
     }
-    text.push_str("default: fprintf(stderr,\"unresolved transfer\\n\"); exit(4); } exit(5); }\n");
+    text.push_str("default: fprintf(stderr,\"unresolved transfer\\n\"); exit(4); } abort(); }\n");
     Ok(text)
 }
 
@@ -269,18 +311,7 @@ fn compare(
     let cases = cases(seed);
     let reference = probe::run(p, root, &cases, false)?;
 
-    fs::write(cwd.join("unit.c"), code)?;
-    let (tune, profile) = native::tuning(&p.config.cpu)?;
-    let level = if p.config.optimize { "-O3" } else { "-O0" };
-    let out = Command::new("timeout")
-        .args(["60", "cc", "-static", level, tune, "unit.c", "-o", "runner"])
-        .current_dir(cwd)
-        .output()?;
-    ensure!(
-        out.status.success(),
-        "Build failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let suffix = compile(p, cwd, code)?;
     let mut batch = String::new();
     for c in &cases {
         for v in &c.args {
@@ -326,11 +357,57 @@ fn compare(
         }
     }
     ensure!(lines.next().is_none(), "Extra output");
-    let name = format!("ssa-{root:x}-{profile}{level}");
+    let name = format!("ssa-{root:x}-{suffix}");
 
     let report = format!(
         "{name} passed {} Unicorn cases • RAX + 256 bytes",
         cases.len()
     );
     Ok((name, report))
+}
+
+fn compile(p: &Project, cwd: &std::path::Path, code: String) -> Result<String> {
+    fs::write(cwd.join("unit.c"), code)?;
+    let (tune, profile) = native::tuning(&p.config.cpu)?;
+    let level = if p.config.optimize { "-O3" } else { "-O0" };
+    let out = Command::new("timeout")
+        .args(["60", "cc", "-static", level, tune, "unit.c", "-o", "runner"])
+        .current_dir(cwd)
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "Build failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(format!("{profile}{level}"))
+}
+
+/// No inputs, argument stack, host syscalls or device access. Only a proven
+/// non-returning exit is translated. Validation never starts the input ELF.
+pub fn rebuild(p: &mut Project) -> Result<String> {
+    let root = p.config.entry;
+    let code = unit(p, root, true)?;
+    let dir = tempfile::tempdir()?;
+    let result = (|| -> Result<_> {
+        let expected = probe::process_exit(p)?;
+        let suffix = compile(p, dir.path(), code)?;
+        let out = Command::new(dir.path().join("runner"))
+            .current_dir(dir.path())
+            .output()?;
+        ensure!(
+            out.status.code() == Some(i32::from(expected))
+                && out.stdout.is_empty()
+                && out.stderr.is_empty(),
+            "Expected silent exit {expected}, got {} with {} output bytes",
+            out.status,
+            out.stdout.len() + out.stderr.len()
+        );
+        let name = format!("process-{root:x}-{suffix}");
+        let report =
+            format!("{name} passed Unicorn comparison • exit {expected} • empty stdout/stderr");
+        Ok((Some(name), report))
+    })();
+    let (artifact, report) =
+        result.unwrap_or_else(|e| (None, format!("SSA process rejected: {e:#}")));
+    native::record_run(p, root, dir.path(), artifact, report)
 }

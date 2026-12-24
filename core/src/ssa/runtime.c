@@ -13,7 +13,7 @@ typedef uint64_t U;
 static unsigned char stack_bytes[65536];
 static uint32_t words[64];
 static unsigned char *region(U a, U n) {
-    if (a-DATA <= sizeof words-n) return (unsigned char*)words+(a-DATA);
+    if (!PROCESS && a-DATA <= sizeof words-n) return (unsigned char*)words+(a-DATA);
     if (a-STACK <= sizeof stack_bytes-n) return stack_bytes+(a-STACK);
     fprintf(stderr,"unmapped guest address 0x%" PRIx64 "\n",a);
     exit(3);
@@ -82,6 +82,13 @@ static U divide(U hi,U lo,U rhs,unsigned w,int is_signed,int remainder) {
 }
 static U recovered(const U args[6]);
 
+#if PROCESS
+int main(void) {
+    const U args[6]={0};
+    copies_left=50000;
+    return (int)recovered(args);
+}
+#else
 static void run(U args[6],int show_words) {
     copies_left=50000;
     memset(stack_bytes,0,sizeof stack_bytes);
@@ -123,3 +130,4 @@ int main(int argc,char **argv) {
     run(args,size);
     return 0;
 }
+#endif
