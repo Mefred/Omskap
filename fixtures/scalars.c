@@ -23,3 +23,10 @@ unsigned price(unsigned x) {
 unsigned signed_price(unsigned x) {
     return (int)x < -32 ? x * 3 + 7 : x * 5 - 24;
 }
+
+unsigned update(unsigned words[4]) {
+    unsigned sum = words[0] + words[1];
+    words[2] ^= sum;
+    words[3] = sum * 3u + 7u;
+    return sum;
+}

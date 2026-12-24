@@ -542,3 +542,55 @@ fn compiler_thresholds_preserve_signed_and_unsigned_order() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn buffer_export_checks_return_and_every_word() -> Result<()> {
+    let (_dir, mut p) = compiler_fixture("update")?;
+    let entry = p.config.entry;
+    let program = native::preflight(&p, entry)?;
+    assert!(program.is_buffer());
+    assert!(program.source(false).contains("uint32_t words[4]"));
+    for optimized in [false, true] {
+        p.config.optimize = optimized;
+        let report = native::export(&mut p, entry)?;
+        assert!(report.contains("4 words + return"));
+        let path = p
+            .dir
+            .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+        for (args, expected) in [
+            (["1", "2", "3", "4"], "3 1 2 0 16"),
+            (["4294967295", "1", "123", "4"], "0 4294967295 1 123 7"),
+        ] {
+            let out = Command::new(&path).args(args).output()?;
+            assert!(out.status.success());
+            assert_eq!(String::from_utf8(out.stdout)?.trim(), expected);
+        }
+        assert_eq!(
+            Command::new(&path).arg("1").output()?.status.code(),
+            Some(2)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn buffer_preflight_requires_bounded_aligned_access_and_stable_pointer() -> Result<()> {
+    let (_dir, mut p) = compiler_fixture("update")?;
+    let entry = p.config.entry;
+    let mut load = p.data.functions[&entry].code[0].clone();
+    let mut ret = p.data.functions[&entry].code.last().unwrap().clone();
+    for bad in [
+        vec![0x8b, 0x47, 16],
+        vec![0x8b, 0x47, 1],
+        vec![0x8b, 0x47, 252],
+        vec![0x8b, 0x04, 0x87],
+        vec![0x8b, 0x3f],
+        vec![0x64, 0x8b, 0x07],
+    ] {
+        load.bytes = bad;
+        ret.ip = entry + load.bytes.len() as u64;
+        p.data.functions.get_mut(&entry).unwrap().code = vec![load.clone(), ret.clone()];
+        assert!(native::preflight(&p, entry).is_err());
+    }
+    Ok(())
+}

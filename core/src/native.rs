@@ -124,7 +124,12 @@ fn compile_with(
         .map(|n| format!("{n}u,"))
         .collect::<String>();
     fs::write(dir.join("cases.inc"), cases)?;
-    fs::write(dir.join("check.c"), include_str!("check.c"))?;
+    let check = if program.is_buffer() {
+        include_str!("check_buffer.c")
+    } else {
+        include_str!("check.c")
+    };
+    fs::write(dir.join("check.c"), check)?;
     let level = if p.config.optimize { "-O3" } else { "-O0" };
     let (tune, profile) = tuning(&p.config.cpu)?;
     for args in [
@@ -141,6 +146,8 @@ fn compile_with(
     let out = Command::new(dir.join("check")).output()?;
     let kind = if startup.is_some() {
         "program"
+    } else if program.is_buffer() {
+        "buffer"
     } else if program.count() == 1 {
         "leaf"
     } else {
@@ -156,7 +163,7 @@ fn compile_with(
             publish_runner(dir, &p.dir.join(&stem))?;
             stem
         } else if matches!(output, Output::Adapter) {
-            link_runner(dir, &p.dir.join(&stem))?;
+            link_runner(dir, &p.dir.join(&stem), program.is_buffer())?;
             stem
         } else {
             let name = format!("{stem}.o");
@@ -194,8 +201,12 @@ fn compile_with(
 
 // Link only the object that passed the harness in this private build directory.
 // Never load a previously published object from a project.
-fn link_runner(build: &std::path::Path, destination: &std::path::Path) -> Result<()> {
-    fs::write(build.join("runner.c"), include_str!("runner.c"))?;
+fn link_runner(build: &std::path::Path, destination: &std::path::Path, buffer: bool) -> Result<()> {
+    let mode = if buffer { "#define BUFFER_ABI 1\n" } else { "" };
+    fs::write(
+        build.join("runner.c"),
+        format!("{mode}{}", include_str!("runner.c")),
+    )?;
     let out = Command::new("cc")
         .args(["-O2", "-static", "runner.c", "leaf.o", "-o", "runner"])
         .current_dir(build)
@@ -264,6 +275,42 @@ mod tests {
         );
         assert!(reopened.data.runs.last().unwrap().artifact.is_none());
         assert_eq!(fs::read(path)?, passing);
+        Ok(())
+    }
+
+    #[test]
+    fn equal_returns_do_not_hide_a_wrong_store() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("update");
+        ensure!(
+            Command::new("gcc")
+                .args([
+                    "-O2",
+                    "-fcf-protection=none",
+                    "-nostdlib",
+                    "-static",
+                    "-s",
+                    "-Wl,-e,update",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/scalars.c"),
+                    "-o"
+                ])
+                .arg(&input)
+                .status()?
+                .success(),
+            "fixture compilation failed"
+        );
+        let mut p = Project::create(dir.path().join("project"), &input)?;
+        p.discover(|_, _| true)?;
+        let entry = p.config.entry;
+        let error = compile_with(&mut p, entry, Output::Adapter, |graph, optimize| {
+            graph
+                .source(optimize)
+                .replace("return ", "words[3] ^= 1u; return ")
+        })
+        .unwrap_err();
+        assert!(error.is::<Rejected>(), "{error:#}");
+        assert!(error.to_string().contains("word 3 original 7 rebuilt 6"));
+        assert!(p.data.runs.last().unwrap().artifact.is_none());
         Ok(())
     }
 }

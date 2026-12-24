@@ -58,7 +58,7 @@ impl Startup {
         let root = file.entry().checked_add(19).context("Invalid entry")?;
         let program = crate::native::preflight(p, root)?;
         ensure!(
-            program.matches_text(root, &text[19..]),
+            !program.is_buffer() && program.matches_text(root, &text[19..]),
             "Expected complete contiguous coverage of the executable segment"
         );
         Ok(Self {

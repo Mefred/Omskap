@@ -29,6 +29,7 @@ enum Flags {
     Sign(Value),
 }
 pub(crate) struct Scalar {
+    pub buffer: bool,
     pub body: String,
     pub steps: usize,
     pub boundaries: BTreeSet<u32>,
@@ -51,7 +52,13 @@ impl Scalar {
             (2..=64).contains(&path.len()) && path.last().unwrap().bytes == [0xc3],
             "Expected bounded arithmetic and ret"
         );
-        let mut regs = BTreeMap::from([(R::EDI, Value::Input)]);
+        // Infer the buffer ABI only from an initial 32-bit load. RDI is
+        // reserved for the whole function and is never a scalar input.
+        let buffer = matches!(path[0].bytes.as_slice(),[0x8b,modrm,..] if modrm & 0xc7 == 0x07 || modrm & 0xc7 == 0x47);
+        let mut regs = BTreeMap::new();
+        if !buffer {
+            regs.insert(R::EDI, Value::Input);
+        }
         let mut flags = None;
         let mut boundaries = BTreeSet::new();
         let mut body = String::new();
@@ -63,16 +70,67 @@ impl Scalar {
                 "Invalid instruction at {:x}",
                 raw.ip
             );
-            ensure!(
-                i.op0_kind() == OpKind::Register
-                    && (i.code() == Lea_r32_m || !i.op_kinds().any(|kind| kind == OpKind::Memory)),
-                "Only register operations are supported"
-            );
             let read = |r| {
                 regs.get(&register(r)?)
                     .copied()
                     .with_context(|| format!("Undefined {r:?} at {:x}", raw.ip))
             };
+            let code = i.code();
+            if code != Lea_r32_m && i.op_kinds().any(|kind| kind == OpKind::Memory) {
+                // No prefixes, SIB, index, negative offsets or variable widths.
+                let offset = match raw.bytes.as_slice() {
+                    [_, m] if m & 0xc7 == 0x07 => 0,
+                    [_, m, d @ (0 | 4 | 8 | 12)] if m & 0xc7 == 0x47 => *d,
+                    _ => bail!("Unsupported buffer address at {:x}", raw.ip),
+                };
+                ensure!(
+                    buffer
+                        && i.memory_base() == R::RDI
+                        && i.memory_index() == R::None
+                        && i.memory_displacement64() == u64::from(offset),
+                    "Expected a fixed RDI buffer access"
+                );
+                let slot = offset / 4;
+                if i.op0_kind() == OpKind::Memory {
+                    let op = match code {
+                        Mov_rm32_r32 => "=",
+                        Add_rm32_r32 => "+=",
+                        Sub_rm32_r32 => "-=",
+                        Xor_rm32_r32 => "^=",
+                        _ => bail!("Unsupported buffer store"),
+                    };
+                    let value = read(i.op1_register())?;
+                    writeln!(body, "words[{slot}] {op} {value};")?;
+                    if code != Mov_rm32_r32 {
+                        flags = None;
+                    }
+                } else {
+                    let dst = register(i.op0_register())?;
+                    ensure!(dst != R::EDI, "Cannot overwrite the buffer pointer");
+                    let prefix = match code {
+                        Mov_r32_rm32 => String::new(),
+                        Add_r32_rm32 | Sub_r32_rm32 | Xor_r32_rm32 => {
+                            flags = None;
+                            let op = match code {
+                                Add_r32_rm32 => "+",
+                                Sub_r32_rm32 => "-",
+                                _ => "^",
+                            };
+                            format!("{} {op} ", read(dst)?)
+                        }
+                        _ => bail!("Unsupported buffer load"),
+                    };
+                    let v = Value::Local(steps);
+                    writeln!(body, "uint32_t {v} = {prefix}words[{slot}];")?;
+                    regs.insert(dst, v);
+                }
+                steps += 1;
+                continue;
+            }
+            ensure!(
+                i.op0_kind() == OpKind::Register,
+                "Expected register destination"
+            );
             let operand = |n| match i.op_kind(n) {
                 OpKind::Register => read(i.op_register(n)),
                 OpKind::Immediate8to32 | OpKind::Immediate32 | OpKind::Immediate8 => {
@@ -81,7 +139,10 @@ impl Scalar {
                 _ => bail!("Unsupported operand at {:x}", raw.ip),
             };
             let dst = register(i.op0_register())?;
-            let code = i.code();
+            ensure!(
+                !buffer || dst != R::EDI,
+                "Cannot overwrite the buffer pointer"
+            );
             let old_flags = flags;
             if !matches!(
                 code,
@@ -202,6 +263,7 @@ impl Scalar {
         let result = regs.get(&R::EAX).context("Undefined return value")?;
         write!(body, "return {result};")?;
         Ok(Self {
+            buffer,
             body,
             steps,
             boundaries,

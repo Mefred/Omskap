@@ -212,6 +212,9 @@ pub struct Program {
     units: BTreeMap<u64, Unit>,
 }
 impl Program {
+    pub fn is_buffer(&self) -> bool {
+        matches!(&self.units[&self.root].normal,Path::Scalar(s) if s.buffer)
+    }
     pub fn decode(project: &Project, root: u64) -> Result<Self> {
         ensure!(project.config.format == "Elf", "Requires SysV ELF");
         let mut program = Self {
@@ -222,6 +225,16 @@ impl Program {
         let mut end = *program.units.keys().next().unwrap();
         let base = end;
         for (&address, unit) in &program.units {
+            for path in
+                std::iter::once(&unit.normal).chain(unit.branch.as_ref().map(|(_, path)| path))
+            {
+                if matches!(path,Path::Scalar(s) if s.buffer) {
+                    ensure!(
+                        program.count() == 1 && unit.branch.is_none(),
+                        "Buffer ABI requires a straight-line leaf"
+                    );
+                }
+            }
             ensure!(address >= end, "Overlapping function bodies");
             end = address
                 .checked_add(unit.bytes.len() as u64)
@@ -289,6 +302,15 @@ impl Program {
     }
     pub fn source(&self, optimize: bool) -> String {
         let mut text = String::from("#include <stdint.h>\n");
+        if self.is_buffer() {
+            writeln!(
+                text,
+                "uint32_t recovered(uint32_t words[4]) {{\n{}\n}}",
+                indent(&self.body(optimize))
+            )
+            .unwrap();
+            return text;
+        }
         for &ip in self.units.keys().filter(|&&ip| ip != self.root) {
             writeln!(text, "static uint32_t fn_{ip:x}(uint32_t);").unwrap();
         }
