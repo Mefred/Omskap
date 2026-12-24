@@ -53,26 +53,41 @@ pub fn lift(f: &Function) -> Result<String> {
 }
 
 pub fn validate(p: &mut Project, address: u64) -> Result<String> {
-    compile(p, address, false)
+    compile(p, address, Output::Object)
 }
 
 pub fn export(p: &mut Project, address: u64) -> Result<String> {
-    compile(p, address, true)
+    compile(p, address, Output::Adapter)
 }
 
-fn compile(p: &mut Project, address: u64, standalone: bool) -> Result<String> {
+pub fn rebuild(p: &mut Project) -> Result<String> {
+    compile(p, p.config.entry, Output::Process)
+}
+enum Output {
+    Object,
+    Adapter,
+    Process,
+}
+
+fn compile(p: &mut Project, address: u64, output: Output) -> Result<String> {
     ensure!(
         p.config.format == "Elf" && p.config.target == "Linux x86-64",
         "Linux ELF only"
     );
-    let program = preflight(p, address)?;
+    let input = p.input()?;
+    let startup = if matches!(output, Output::Process) {
+        Some(crate::process::Startup::inspect(p, &input)?)
+    } else {
+        None
+    };
+    let program = preflight(p, startup.as_ref().map_or(address, |s| s.root))?;
     let steps = format!(
         "{} functions | {} → {} steps",
         program.count(),
         program.steps(false),
         program.steps(p.config.optimize)
     );
-    let reference = program.reference(&p.input()?)?;
+    let reference = program.reference(&input)?;
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
     fs::write(dir.join("reference.s"), reference)?;
@@ -113,7 +128,9 @@ int main(void){
         );
     }
     let out = Command::new(dir.join("check")).output()?;
-    let kind = if program.count() == 1 {
+    let kind = if startup.is_some() {
+        "program"
+    } else if program.count() == 1 {
         "leaf"
     } else {
         "graph"
@@ -121,7 +138,13 @@ int main(void){
     let stem = format!("{kind}-{address:x}-{profile}{level}");
     let mut artifact = None;
     let report = if out.status.success() {
-        let name = if standalone {
+        let mut process_result = String::new();
+        let name = if let Some(start) = startup {
+            let status = start.link_and_compare(dir)?;
+            process_result = format!("exit {status} | ");
+            publish_runner(dir, &p.dir.join(&stem))?;
+            stem
+        } else if matches!(output, Output::Adapter) {
             link_runner(dir, &p.dir.join(&stem))?;
             stem
         } else {
@@ -131,7 +154,7 @@ int main(void){
         };
         artifact = Some(name.clone());
         format!(
-            "{name} passed 65536 inputs | {steps} | {}",
+            "{name} passed 65536 inputs | {steps} | {process_result}{}",
             String::from_utf8_lossy(&out.stdout)
         )
     } else {
@@ -154,7 +177,6 @@ int main(void){
 // Link only the object that passed the harness in this private build directory.
 // Never load a previously published object from a project.
 fn link_runner(build: &std::path::Path, destination: &std::path::Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     fs::write(build.join("runner.c"), include_str!("runner.c"))?;
     let out = Command::new("cc")
         .args(["-O2", "-static", "runner.c", "leaf.o", "-o", "runner"])
@@ -165,6 +187,10 @@ fn link_runner(build: &std::path::Path, destination: &std::path::Path) -> Result
         "Static link failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    publish_runner(build, destination)
+}
+fn publish_runner(build: &Path, destination: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     let mut artifact =
         tempfile::NamedTempFile::new_in(destination.parent().context("Missing output directory")?)?;
     std::io::copy(&mut fs::File::open(build.join("runner"))?, &mut artifact)?;

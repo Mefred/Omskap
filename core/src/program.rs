@@ -220,6 +220,16 @@ impl Program {
 }
 
 impl Program {
+    pub(crate) fn matches_text(&self, base: u64, text: &[u8]) -> bool {
+        let mut pos = 0;
+        for (&ip, unit) in &self.units {
+            if base.checked_add(pos as u64) != Some(ip) || !text[pos..].starts_with(&unit.bytes) {
+                return false;
+            }
+            pos += unit.bytes.len();
+        }
+        pos == text.len()
+    }
     /// Keep relative transfers identical to the input. No omitted instructions
     /// or data from between functions are copied into the reference.
     pub(crate) fn reference(&self, input: &[u8]) -> Result<String> {

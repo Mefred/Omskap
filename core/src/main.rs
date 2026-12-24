@@ -3,7 +3,7 @@ use omskap_core::*;
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().context(
-        "new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | show/cfg/source/validate/export/ai DIR HEX",
+        "new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | show/cfg/source/validate/export/ai DIR HEX",
     )?;
     let dir = args.next().context("Missing project directory")?.into();
     let mut p = if cmd == "new" {
@@ -41,6 +41,7 @@ fn main() -> Result<()> {
     }
     println!("{:?}", p.config);
     match cmd.as_str() {
+        "rebuild" => println!("{}", native::rebuild(&mut p)?),
         "new" | "scan" => p.discover(|_, _| true)?,
         "list" | "leaves" | "buildable" => (),
         "show" | "validate" | "export" | "ai" => {

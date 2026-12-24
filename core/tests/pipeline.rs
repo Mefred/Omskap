@@ -386,3 +386,45 @@ fn export_forward_and_backward_call_graphs() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn rebuild_stripped_process_matches_trusted_fixture() -> Result<()> {
+    let (_dir, mut p) = fixture(false);
+    let expected = Command::new(&p.config.original).output()?;
+    assert_eq!(expected.status.code(), Some(34));
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    for optimize in [false, true] {
+        p.config.optimize = optimize;
+        let report = native::rebuild(&mut p)?;
+        assert!(report.contains("exit 34"));
+        let path = p
+            .dir
+            .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+        let actual = Command::new(path).env_clear().output()?;
+        assert_eq!(actual.status, expected.status);
+        assert_eq!(actual.stdout, expected.stdout);
+        assert_eq!(actual.stderr, expected.stderr);
+        assert_eq!(native::last_report(&p, entry), Some(report.as_str()));
+    }
+    Ok(())
+}
+
+#[test]
+fn rebuild_refuses_unknown_startup_or_missing_helper() -> Result<()> {
+    let (_dir, mut p) = fixture(false);
+    p.discover(|_, _| true)?;
+    p.data.functions.pop_last();
+    assert!(native::rebuild(&mut p).is_err());
+    assert!(p.data.runs.is_empty());
+    let (_dir, mut p) = build_fixture(false, "fold.S");
+    p.discover(|_, _| true)?;
+    assert!(
+        native::rebuild(&mut p)
+            .unwrap_err()
+            .to_string()
+            .contains("Unsupported startup")
+    );
+    assert!(p.data.runs.is_empty());
+    Ok(())
+}
