@@ -594,3 +594,31 @@ fn buffer_preflight_requires_bounded_aligned_access_and_stable_pointer() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn sqlite_migrates_snapshots_indexes_calls_and_rejects_stale_writes() -> Result<()> {
+    let (dir, mut p) = fixture(false);
+    p.discover(|_, _| true)?;
+    let legacy = dir.path().join("legacy");
+    fs::create_dir(&legacy)?;
+    for name in ["input.bin", "project.toml"] {
+        fs::copy(p.dir.join(name), legacy.join(name))?;
+    }
+    let snapshot = serde_json::to_vec(&p.data)?;
+    fs::write(legacy.join("analysis.json"), &snapshot)?;
+    let mut current = Project::open(legacy.clone())?;
+    assert_eq!(serde_json::to_vec(&current.data)?, snapshot);
+    let mut stale = current.clone();
+    let db = rusqlite::Connection::open(legacy.join("analysis.sqlite3"))?;
+    let count: i64 = db.query_row("SELECT count(*) FROM calls", [], |r| r.get(0))?;
+    assert_eq!(count, 2);
+    db.execute_batch("CREATE TRIGGER forbid_rewrite BEFORE UPDATE ON functions BEGIN SELECT RAISE(ABORT,'unexpected rewrite'); END;")?;
+    current.discover(|_, _| true)?;
+    stale.data.reports.push("obsolete".into());
+    assert!(stale.save().is_err());
+    let reopened = Project::open(legacy.clone())?;
+    assert_eq!(reopened.revision(), current.revision());
+    assert!(reopened.data.reports.is_empty());
+    assert_eq!(fs::read(legacy.join("analysis.json"))?, snapshot);
+    Ok(())
+}

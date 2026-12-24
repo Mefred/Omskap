@@ -173,5 +173,5 @@ pub fn reconstruct(
         usage,
         key,
     });
-    p.save()
+    p.save_history()
 }

@@ -394,9 +394,10 @@ impl Render for Desk {
                     )),
             )
             .child(div().text_xs().text_color(rgb(0x91a6bc)).child(format!(
-                "{}    SHA-256   {}",
+                "{}    SHA-256   {}   •   SQLite r{}",
                 c.original.display(),
-                c.sha256
+                c.sha256,
+                p.revision()
             )));
         let mut list = col()
             .w(px(275.))

@@ -197,7 +197,7 @@ fn compile_with(
         report_index: p.data.reports.len(),
     });
     p.data.reports.push(report.clone());
-    p.save()?;
+    p.save_history()?;
     if !out.status.success() {
         return Err(Rejected(report).into());
     }

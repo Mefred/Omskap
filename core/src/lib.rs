@@ -15,6 +15,7 @@ pub mod native;
 mod process;
 pub mod program;
 mod scalar;
+mod storage;
 mod unwind;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -79,6 +80,7 @@ pub struct Analysis {
 }
 #[derive(Clone)]
 pub struct Project {
+    revision: i64,
     pub dir: PathBuf,
     pub config: Config,
     pub data: Analysis,
@@ -132,7 +134,8 @@ impl Project {
             pricing: None,
         };
         fs::create_dir(&dir)?;
-        let p = Self {
+        let mut p = Self {
+            revision: 0,
             dir,
             config,
             data: Analysis::default(),
@@ -142,26 +145,12 @@ impl Project {
         Ok(p)
     }
     pub fn open(dir: PathBuf) -> Result<Self> {
-        let config = toml::from_str(&fs::read_to_string(dir.join("project.toml"))?)?;
-        let data = serde_json::from_slice(&fs::read(dir.join("analysis.json"))?)?;
-        let p = Self { dir, config, data };
-        p.input()?;
-        Ok(p)
+        Self::restore(dir)
     }
     pub fn input(&self) -> Result<Vec<u8>> {
         let b = fs::read(self.dir.join("input.bin"))?;
         ensure!(hash(&b) == self.config.sha256, "Input hash mismatch");
         Ok(b)
-    }
-    pub fn save(&self) -> Result<()> {
-        atomic(
-            &self.dir.join("analysis.json"),
-            &serde_json::to_vec(&self.data)?,
-        )?;
-        atomic(
-            &self.dir.join("project.toml"),
-            toml::to_string_pretty(&self.config)?.as_bytes(),
-        )
     }
     pub fn discover(&mut self, mut progress: impl FnMut(usize, usize) -> bool) -> Result<()> {
         let bytes = self.input()?;
@@ -189,13 +178,15 @@ impl Project {
         let mut queue = VecDeque::from([(file.entry(), "entry")]);
         queue.extend(names.keys().map(|&a| (a, "symbol")));
         queue.extend(unwind::candidates(&file));
+        let mut dirty = BTreeSet::new();
         let mut seen = BTreeSet::new();
         while let Some((address, evidence)) = queue.pop_front() {
             // Record corroborating evidence even for visited or restored targets.
             if let Some(f) = self.data.functions.get_mut(&address)
                 && evidence != f.evidence
+                && f.additional_evidence.insert(evidence.into())
             {
-                f.additional_evidence.insert(evidence.into());
+                dirty.insert(address);
             }
             if !seen.insert(address) || at(address).is_none() {
                 continue;
@@ -269,8 +260,10 @@ impl Project {
                     });
                 }
                 self.data.functions.insert(address, f);
-                if (count + 1).is_multiple_of(128) {
-                    self.save()?
+                dirty.insert(address);
+                if dirty.len() >= 128 {
+                    self.checkpoint(Some(&dirty))?;
+                    dirty.clear();
                 }
             }
             queue.extend(
@@ -280,6 +273,6 @@ impl Project {
                     .map(|&a| (a, "direct call")),
             );
         }
-        self.save()
+        self.checkpoint(Some(&dirty))
     }
 }
