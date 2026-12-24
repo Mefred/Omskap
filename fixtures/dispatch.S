@@ -4,6 +4,8 @@ _start:
  lea plus(%rip),%rax
  lea minus(%rip),%rdx
  cmovne %rdx,%rax
+ push %rax
+ pop %rax
  call *%rax
  ret
 plus:

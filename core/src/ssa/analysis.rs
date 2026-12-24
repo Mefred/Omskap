@@ -5,7 +5,7 @@ use std::collections::{VecDeque, btree_map::Entry};
 type State = BTreeMap<Slot, u64>;
 
 impl Binary {
-    fn eval(self, x: u64, y: u64) -> u64 {
+    pub(super) fn eval(self, x: u64, y: u64) -> u64 {
         match self {
             Self::Add => x.wrapping_add(y),
             Self::Sub => x.wrapping_sub(y),

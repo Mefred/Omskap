@@ -75,6 +75,29 @@ pub fn source(p: &Project, root: u64) -> Result<String> {
     let input = p.input()?;
     let file = object::File::parse(&*input)?;
     let mut text = String::from(include_str!("runtime.c"));
+    let tables = tables::tables(&file)?;
+    ensure!(
+        tables.values().map(|bytes| bytes.len()).sum::<usize>() <= 1024 * 1024,
+        "Read-only data exceeds 1 MiB"
+    );
+    text.push_str("static const unsigned char *readonly(U a,U n){\n");
+    for (base, bytes) in &tables {
+        if bytes.is_empty() {
+            continue;
+        }
+        writeln!(text, "static const unsigned char data{base}[]={{")?;
+        for chunk in bytes.chunks(32) {
+            for byte in chunk {
+                write!(text, "{byte},")?;
+            }
+            text.push('\n');
+        }
+        writeln!(
+            text,
+            "}}; if(n<=sizeof data{base} && a-{base}ULL <= sizeof data{base}-n) return data{base}+(a-{base}ULL);"
+        )?;
+    }
+    text.push_str("return NULL;}\n");
     writeln!(
         text,
         "static U recovered(const U a[6]) {{ U s[22]={{0}},pc={root}ULL;

@@ -18,9 +18,11 @@ static unsigned char *region(U a, U n) {
     fprintf(stderr,"unmapped guest address 0x%" PRIx64 "\n",a);
     exit(3);
 }
+static const unsigned char *readonly(U a, U n);
 static U load(U a, U n) {
     U x=0;
-    memcpy(&x,region(a,n),n);
+    const unsigned char *data=readonly(a,n);
+    memcpy(&x,data?data:region(a,n),n);
     return x;
 }
 static U store(U a,U x,U n) {

@@ -10,6 +10,7 @@ use std::fmt::Write;
 mod analysis;
 pub mod backend;
 mod simplify;
+pub(crate) mod tables;
 mod x86;
 
 pub type Id = usize;

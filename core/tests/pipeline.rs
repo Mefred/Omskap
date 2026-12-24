@@ -777,3 +777,33 @@ fn ssa_simplification_preserves_memory_accesses_and_reaches_a_fixed_point() -> R
     assert_eq!(g.simplify(), 0);
     Ok(())
 }
+
+#[test]
+fn masked_indirect_table_targets_survive_reopen() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "table.S");
+    p.discover(|_, _| true)?;
+    let p = Project::open(p.dir)?;
+    let f = &p.data.functions[&p.config.entry];
+    assert_eq!(f.calls.len(), 2);
+    assert_eq!(f.candidate_calls.values().next(), Some(&f.calls));
+    assert_eq!(p.data.functions.len(), 3);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires requirements-trace.txt"]
+fn standalone_table_dispatch_compares_and_runs_all_slots() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "table.S");
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    omskap_core::ssa::backend::export(&mut p, entry, &Default::default())?;
+    let path = p
+        .dir
+        .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+    for (i, expected) in ["12", "33", "45", "48"].iter().enumerate() {
+        let out = Command::new(&path).arg(i.to_string()).output()?;
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8(out.stdout)?.trim(), *expected);
+    }
+    Ok(())
+}

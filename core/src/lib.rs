@@ -59,6 +59,8 @@ pub struct Function {
     pub calls: BTreeSet<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inferred_calls: BTreeMap<u64, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub candidate_calls: BTreeMap<u64, BTreeSet<u64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated_at: Option<usize>,
     pub code: Vec<Instruction>,
@@ -184,6 +186,7 @@ impl Project {
         let mut queue = VecDeque::from([(file.entry(), "entry")]);
         queue.extend(names.keys().map(|&a| (a, "symbol")));
         queue.extend(unwind::candidates(&file));
+        let tables = ssa::tables::tables(&file)?;
         let observed = probe::observed(self)?;
         queue.extend(observed.values().flatten().map(|&a| (a, "emulated call")));
         let mut dirty = BTreeSet::new();
@@ -227,6 +230,7 @@ impl Project {
                     code: vec![],
                     calls: BTreeSet::new(),
                     inferred_calls: BTreeMap::new(),
+                    candidate_calls: BTreeMap::new(),
                     truncated_at: None,
                     incomplete: false,
                 };
@@ -288,10 +292,20 @@ impl Project {
             }
             let f = self.data.functions.get_mut(&address).unwrap();
             if f.incomplete
-                && f.inferred_calls.is_empty()
+                && f.candidate_calls.is_empty()
                 && f.code.iter().any(|i| i.op == "Call_rm64")
                 && let Ok(graph) = ssa::Graph::lift(f)
             {
+                for (site, targets) in graph.possible_calls(&tables) {
+                    if !f.code.iter().any(|i| i.ip == site && i.op == "Call_rm64") {
+                        continue;
+                    }
+                    for target in targets.into_iter().filter(|&a| at(a).is_some()) {
+                        f.candidate_calls.entry(site).or_default().insert(target);
+                        f.calls.insert(target);
+                        dirty.insert(address);
+                    }
+                }
                 for (site, target) in graph.call_targets() {
                     if at(target).is_some()
                         && f.code.iter().any(|i| i.ip == site && i.op == "Call_rm64")
@@ -317,7 +331,12 @@ impl Project {
                     }
                 }
             }
-            let inferred: BTreeSet<_> = f.inferred_calls.values().copied().collect();
+            let inferred: BTreeSet<_> = f
+                .inferred_calls
+                .values()
+                .chain(f.candidate_calls.values().flatten())
+                .copied()
+                .collect();
             queue.extend(f.calls.iter().map(|&a| {
                 (
                     a,
