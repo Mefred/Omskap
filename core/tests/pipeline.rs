@@ -3,8 +3,11 @@ use omskap_core::{Project, ai, native};
 use serde_json::{Value, json};
 use std::{fs, process::Command};
 fn fixture(pe: bool) -> (tempfile::TempDir, Project) {
+    build_fixture(pe, "tiny.S")
+}
+fn build_fixture(pe: bool, name: &str) -> (tempfile::TempDir, Project) {
     let dir = tempfile::tempdir().unwrap();
-    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/tiny.S");
+    let source = format!("{}/../fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
     let compile = |name: &str, args: &[&str]| {
         assert!(
             Command::new(name)
@@ -15,7 +18,16 @@ fn fixture(pe: bool) -> (tempfile::TempDir, Project) {
                 .success()
         )
     };
-    compile("cc", &["-c", source, "-o", "input.o"]);
+    compile(
+        "cc",
+        &[
+            "-c",
+            if pe { "-DPE" } else { "-UPE" },
+            &source,
+            "-o",
+            "input.o",
+        ],
+    );
     compile(
         "ld",
         &[
@@ -120,5 +132,23 @@ fn branch_blocks_are_independent_of_discovery_order() -> Result<()> {
     assert!(blocks.iter().all(|b| b.instructions.len() == 2));
     assert!(graph.contains("fallthrough"));
     assert!(graph.contains("taken"));
+    Ok(())
+}
+
+#[test]
+fn unwind_reaches_uncalled_stripped_functions() -> Result<()> {
+    for pe in [false, true] {
+        let (_dir, mut p) = build_fixture(pe, "unwind.S");
+        p.discover(|_, _| true)?;
+        let mut p = Project::open(p.dir)?;
+        p.discover(|_, _| true)?;
+        assert_eq!(p.data.functions.len(), 2);
+        let entry = p.config.entry;
+        assert!(p.data.functions[&entry].calls.is_empty());
+        let hidden = &p.data.functions[&(entry + 1)];
+        assert_eq!(hidden.evidence, if pe { "PE unwind" } else { "ELF unwind" });
+        assert_eq!(hidden.size(), 6);
+        assert!(native::lift(hidden)?.contains("5u"));
+    }
     Ok(())
 }

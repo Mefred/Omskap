@@ -11,6 +11,7 @@ use std::{
 pub mod ai;
 pub mod cfg;
 pub mod native;
+mod unwind;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Config {
@@ -172,6 +173,7 @@ impl Project {
         }
         let mut queue = VecDeque::from([(file.entry(), "entry")]);
         queue.extend(names.keys().map(|&a| (a, "symbol")));
+        queue.extend(unwind::candidates(&file));
         let mut seen = BTreeSet::new();
         while let Some((address, evidence)) = queue.pop_front() {
             if !seen.insert(address) || at(address).is_none() {
