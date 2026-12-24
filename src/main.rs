@@ -122,17 +122,25 @@ impl Desk {
                                 p.save()?;
                                 msg = "Saved".into()
                             }
-                            "Rebuild program" => {
-                                native::rebuild(p)?;
-                                msg = "Program rebuilt • exit and output match".into();
-                            }
-                            "Export" => {
-                                native::export(p, addr)?;
-                                msg = "Static executable saved in project".into();
-                            }
-                            "Validate" => {
-                                native::validate(p, addr)?;
-                                msg = "Validation passed".into()
+                            "Rebuild program" | "Export" | "Validate" => {
+                                let (result, success) = match action {
+                                    "Rebuild program" => (
+                                        native::rebuild(p),
+                                        "Program rebuilt • exit and output match",
+                                    ),
+                                    "Export" => (
+                                        native::export(p, addr),
+                                        "Static executable saved in project",
+                                    ),
+                                    _ => (native::validate(p, addr), "Validation passed"),
+                                };
+                                // A rejected candidate is a completed run. Keep its saved
+                                // report in the workbench, including the counterexample.
+                                msg = match result {
+                                    Ok(_) => success.into(),
+                                    Err(e) if e.is::<native::Rejected>() => e.to_string(),
+                                    Err(e) => return Err(e),
+                                };
                             }
                             "Target" => {
                                 let c = &mut p.config;

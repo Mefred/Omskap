@@ -67,6 +67,11 @@ fn main() -> Result<()> {
         _ => anyhow::bail!("Unknown command"),
     }
     for f in p.data.functions.values() {
+        if cmd == "buildable" && f.address == p.config.entry && native::startup_preview(&p).is_ok()
+        {
+            println!("{:x} {} program entry (rebuild)", f.address, f.name);
+            continue;
+        }
         if cmd == "buildable" && native::preflight(&p, f.address).is_err() {
             continue;
         }

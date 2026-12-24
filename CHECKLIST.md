@@ -14,6 +14,7 @@
 - [x] Freestanding process rebuild for the exact constant-input Linux exit startup in tiny.S. Compared actual fixture exit status and both output streams at -O0 and -O3.
 - [x] GPUI and CLI buildability filtering, per-function validation history scoped to target, CPU and optimization setting.
 - [x] Return-value comparison on 65,536 inputs, publish on success, persisted results and per-run CPU timings.
+- [x] Negative differential test injects an incorrect zero branch, verifies the persisted counterexample and checks that the prior executable remains byte-for-byte intact.
 - [x] Offline provider tests exercise context selection, persistent caching and spending guard.
 - [x] Reproducible assembly fixture and local formatting, strict lint, build and test commands. GitHub Actions workflow added, remote execution unverified.
 

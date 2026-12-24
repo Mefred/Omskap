@@ -3,6 +3,15 @@ use super::*;
 use crate::{leaf::Leaf, program::Program};
 use std::process::Command;
 
+#[derive(Debug)]
+pub struct Rejected(String);
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Rejected {}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Run {
     pub address: u64,
@@ -78,6 +87,15 @@ enum Output {
 }
 
 fn compile(p: &mut Project, address: u64, output: Output) -> Result<String> {
+    compile_with(p, address, output, Program::source)
+}
+
+fn compile_with(
+    p: &mut Project,
+    address: u64,
+    output: Output,
+    emit: fn(&Program, bool) -> String,
+) -> Result<String> {
     ensure!(
         p.config.format == "Elf" && p.config.target == "Linux x86-64",
         "Linux ELF only"
@@ -99,29 +117,8 @@ fn compile(p: &mut Project, address: u64, output: Output) -> Result<String> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
     fs::write(dir.join("reference.s"), reference)?;
-    fs::write(dir.join("leaf.c"), program.source(p.config.optimize))?;
-    fs::write(
-        dir.join("check.c"),
-        r#"#include <stdint.h>
-#include <stdio.h>
-#include <time.h>
-extern uint32_t recovered(uint32_t), original(uint32_t);
-
-int main(void){
- uint32_t x=0;
- for(unsigned i=0;i<65536;i++){
- if(original(x)!=recovered(x)) return 1;
- x=i==0?UINT32_MAX:i==1?0x80000000:x*1664525u+1013904223u;
- }
- volatile uint32_t sum=0;
- clock_t a=clock();
- for(unsigned i=0;i<1000000;i++)sum+=original(i);
- clock_t b=clock();
- for(unsigned i=0;i<1000000;i++)sum+=recovered(i);
- clock_t c=clock();
- printf("original %.2f ms / rebuilt %.2f ms",1000.0*(b-a)/CLOCKS_PER_SEC,1000.0*(c-b)/CLOCKS_PER_SEC);
-}"#,
-    )?;
+    fs::write(dir.join("leaf.c"), emit(&program, p.config.optimize))?;
+    fs::write(dir.join("check.c"), include_str!("check.c"))?;
     let level = if p.config.optimize { "-O3" } else { "-O0" };
     let (tune, profile) = tuning(&p.config.cpu)?;
     for args in [
@@ -166,7 +163,12 @@ int main(void){
             String::from_utf8_lossy(&out.stdout)
         )
     } else {
-        format!("{address:x} rejected")
+        let detail = if out.stdout.is_empty() {
+            out.status.to_string()
+        } else {
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        format!("{address:x} rejected | {detail}")
     };
     p.data.runs.push(Run {
         address,
@@ -178,7 +180,9 @@ int main(void){
     });
     p.data.reports.push(report.clone());
     p.save()?;
-    ensure!(out.status.success(), "{report}");
+    if !out.status.success() {
+        return Err(Rejected(report).into());
+    }
     Ok(report)
 }
 
@@ -208,4 +212,52 @@ fn publish_runner(build: &Path, destination: &Path) -> Result<()> {
     artifact.as_file().sync_all()?;
     artifact.persist(destination)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_code_records_counterexample_and_preserves_artifact() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("tiny");
+        ensure!(
+            Command::new("cc")
+                .args([
+                    "-nostdlib",
+                    "-static",
+                    "-s",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/tiny.S"),
+                    "-o"
+                ])
+                .arg(&input)
+                .status()?
+                .success(),
+            "fixture compilation failed"
+        );
+        let mut p = Project::create(dir.path().join("project"), &input)?;
+        p.discover(|_, _| true)?;
+        let addr = *p.data.functions[&p.config.entry].calls.first().unwrap();
+        export(&mut p, addr)?;
+        let path = p.dir.join(p.data.runs[0].artifact.as_ref().unwrap());
+        let passing = fs::read(&path)?;
+        let error = compile_with(&mut p, addr, Output::Adapter, |graph, optimize| {
+            graph.source(optimize).replace("return 0u;", "return 1u;")
+        })
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("input 0 | original 0 | rebuilt 1")
+        );
+        let reopened = Project::open(p.dir)?;
+        assert_eq!(
+            last_report(&reopened, addr),
+            Some(error.to_string().as_str())
+        );
+        assert!(reopened.data.runs.last().unwrap().artifact.is_none());
+        assert_eq!(fs::read(path)?, passing);
+        Ok(())
+    }
 }
