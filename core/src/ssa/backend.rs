@@ -10,6 +10,23 @@ use std::{collections::BTreeSet, fs, process::Command};
 
 fn expression(op: Op) -> String {
     match op {
+        Op::Divide {
+            low,
+            high,
+            rhs,
+            width,
+            signed,
+            remainder,
+        } => format!(
+            "divide(v{high},v{low},v{rhs},{width},{},{})",
+            signed as u8, remainder as u8
+        ),
+        Op::MulHigh {
+            a,
+            b,
+            width,
+            signed,
+        } => format!("mul_high(v{a},v{b},{width},{})", signed as u8),
         Op::Param(n) => format!("s[{n}]"),
         Op::Const(n) => format!("{n}ULL"),
         Op::Bin(op, a, b) => {
@@ -43,6 +60,11 @@ fn expression(op: Op) -> String {
 fn emit(text: &mut String, b: &Block) -> Result<()> {
     writeln!(text, "case {}ULL: {{", b.address)?;
     for (id, v) in b.values.iter().enumerate() {
+        ensure!(
+            !matches!(v.op, Op::Param(22 | 23)),
+            "Thread segment base required at {:x}",
+            v.ip
+        );
         writeln!(text, "  U v{id} = {};", expression(v.op))?;
     }
     // Transfer parameters in parallel using the immutable values above.

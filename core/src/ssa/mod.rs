@@ -36,6 +36,20 @@ pub enum Op {
     Bin(Binary, Id, Id),
     SignExtend(Id, u8),
     SignedMulOverflow(Id, Id, u8),
+    MulHigh {
+        a: Id,
+        b: Id,
+        width: u8,
+        signed: bool,
+    },
+    Divide {
+        low: Id,
+        high: Id,
+        rhs: Id,
+        width: u8,
+        signed: bool,
+        remainder: bool,
+    },
     Select(Id, Id, Id),
     Load {
         memory: Id,
@@ -102,6 +116,26 @@ impl Graph {
             writeln!(s, "bb_{:x}(state):", b.address).unwrap();
             for (id, v) in b.values.iter().enumerate() {
                 let text = match v.op {
+                    Op::Param(22) => "state[22] (FS.base)".into(),
+                    Op::Param(23) => "state[23] (GS.base)".into(),
+                    Op::Divide {
+                        low,
+                        high,
+                        rhs,
+                        width,
+                        signed,
+                        remainder,
+                    } => format!(
+                        "{}{}{width} %{high}:%{low}, %{rhs}",
+                        if signed { "s" } else { "u" },
+                        if remainder { "rem" } else { "div" }
+                    ),
+                    Op::MulHigh {
+                        a,
+                        b,
+                        width,
+                        signed,
+                    } => format!("{}mulhi{width} %{a}, %{b}", if signed { "s" } else { "u" }),
                     Op::Param(n) => format!("state[{n}]"),
                     Op::Const(n) => format!("0x{n:x}"),
                     Op::Bin(op, a, c) => format!("{op:?} %{a}, %{c}"),
@@ -139,5 +173,58 @@ impl Graph {
             writeln!(s, "  {exit}\n").unwrap();
         }
         s
+    }
+}
+
+/// Measure lifting independently of linkability. Record the first blocker
+/// per function so repeated failures can guide instruction coverage work.
+#[derive(Default, Debug)]
+pub struct Coverage {
+    pub visited: usize,
+    pub lifted: usize,
+    pub partial: usize,
+    pub blocks: usize,
+    pub removed: usize,
+    pub values: usize,
+    pub blockers: BTreeMap<String, (usize, u64)>,
+}
+impl Coverage {
+    pub fn scan(p: &crate::Project, mut progress: impl FnMut(usize, usize) -> bool) -> Self {
+        let mut report = Self::default();
+        for f in p.data.functions.values() {
+            if !progress(report.visited, p.data.functions.len()) {
+                break;
+            }
+            report.visited += 1;
+            match Graph::lift(f) {
+                Ok(mut graph) => {
+                    report.lifted += 1;
+                    report.partial += usize::from(f.incomplete);
+                    report.blocks += graph.blocks.len();
+                    report.values += graph.blocks.values().map(|b| b.values.len()).sum::<usize>();
+                    report.removed += graph.simplify();
+                }
+                Err(e) => {
+                    report
+                        .blockers
+                        .entry(e.root_cause().to_string())
+                        .or_insert((0, f.address))
+                        .0 += 1;
+                }
+            }
+        }
+        report
+    }
+    pub fn listing(&self) -> String {
+        let mut out = format!(
+            "Lifted {} / {} functions ({} partial)\n{} blocks • {} / {} values removed\n\nFirst blocker • count • example function\n",
+            self.lifted, self.visited, self.partial, self.blocks, self.removed, self.values
+        );
+        let mut items = self.blockers.iter().collect::<Vec<_>>();
+        items.sort_by_key(|(_, (n, _))| std::cmp::Reverse(*n));
+        for (reason, (count, ip)) in items {
+            writeln!(out, "{reason} • {count} • {ip:x}").unwrap();
+        }
+        out
     }
 }

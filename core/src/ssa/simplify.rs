@@ -9,6 +9,7 @@ impl Op {
             Self::Param(_) | Self::Const(_) => (),
             Self::SignExtend(a, _) => visit(a),
             Self::Bin(_, a, b)
+            | Self::MulHigh { a, b, .. }
             | Self::SignedMulOverflow(a, b, _)
             | Self::Load {
                 memory: a,
@@ -19,6 +20,12 @@ impl Op {
                 visit(b);
             }
             Self::Select(a, b, c)
+            | Self::Divide {
+                low: a,
+                high: b,
+                rhs: c,
+                ..
+            }
             | Self::Store {
                 memory: a,
                 address: b,
@@ -31,8 +38,11 @@ impl Op {
             }
         }
     }
-    fn memory_access(self) -> bool {
-        matches!(self, Self::Load { .. } | Self::Store { .. })
+    fn may_fault(self) -> bool {
+        matches!(
+            self,
+            Self::Load { .. } | Self::Store { .. } | Self::Divide { .. }
+        )
     }
 }
 
@@ -60,7 +70,7 @@ impl Block {
                 value.op = Op::Const(k);
             }
             let index = self.values.len();
-            let canonical = if value.op.memory_access() {
+            let canonical = if value.op.may_fault() {
                 index
             } else {
                 *numbers.entry(value.op).or_insert(index)
@@ -76,7 +86,7 @@ impl Block {
         self.roots(|id| live[*id] = true);
         for (i, v) in self.values.iter_mut().enumerate().rev() {
             // Even unused reads may fault. Keep all effects in original order.
-            live[i] |= v.op.memory_access();
+            live[i] |= v.op.may_fault();
             if live[i] {
                 v.op.operands(|id| live[*id] = true);
             }

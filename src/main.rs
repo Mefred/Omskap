@@ -128,6 +128,26 @@ impl Desk {
                             let _ = tx.send(Event::Detail(addr, report));
                             return Ok((project, "Trace saved • Discover to merge edges".into()));
                         }
+                        if action == "Coverage" {
+                            let report =
+                                omskap_core::ssa::Coverage::scan(&project, |done, total| {
+                                    while control.load(Relaxed) == 1 {
+                                        thread::sleep(Duration::from_millis(80));
+                                    }
+                                    if done % 32 == 0 {
+                                        let _ = tx.send(Event::Progress(format!(
+                                            "Lifting {done}/{total}"
+                                        )));
+                                    }
+                                    control.load(Relaxed) != 2
+                                });
+                            let _ = tx.send(Event::Detail(addr, report.listing()));
+                            let msg = format!(
+                                "{} / {} lifted • {} partial",
+                                report.lifted, report.visited, report.partial
+                            );
+                            return Ok((project, msg));
+                        }
                         if action == "SSA" {
                             let f = project
                                 .data
@@ -440,6 +460,7 @@ impl Render for Desk {
             "Save",
             "Target",
             "Discover",
+            "Coverage",
             "Pause",
             "Resume",
             "Cancel",
@@ -701,7 +722,7 @@ impl Render for Desk {
                         .flex_1()
                         .min_h_0()
                         .child(pane("ASSEMBLY", asm))
-                        .child(if let Some((_,text))=detail{pane("SSA   /   TRACE", text.to_string())}else{pane("MACHINE IR   /   CFG", ir)}),
+                        .child(if let Some((_,text))=detail{pane("SSA   /   TRACE   /   COVERAGE", text.to_string())}else{pane("MACHINE IR   /   CFG", ir)}),
                 )
                 .child(
                     row()

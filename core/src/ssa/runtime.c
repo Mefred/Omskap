@@ -39,6 +39,31 @@ static U mul_overflow(U a,U b,unsigned w) {
     __int128 bound=(__int128)1<<(w-1);
     return product < -bound || product >= bound;
 }
+typedef unsigned __int128 Wide;
+static U mul_high(U a,U b,unsigned w,int is_signed) {
+    U mask=UINT64_MAX>>(64-w);
+    Wide product=is_signed
+        ? (Wide)((__int128)(int64_t)sext(a,w)*(int64_t)sext(b,w))
+        : (Wide)a*b;
+    return (U)(product>>w)&mask;
+}
+// Unsigned magnitudes also cover INT128_MIN / -1 without host UB.
+// A guest division fault remains observable even with dead destinations.
+static U divide(U hi,U lo,U rhs,unsigned w,int is_signed,int remainder) {
+    U sign=UINT64_C(1)<<(w-1);
+    U mask=UINT64_MAX>>(64-w);
+    Wide dividend=((Wide)hi<<w)|lo;
+    int neg=is_signed && (hi&sign);
+    int divisor_neg=is_signed && (rhs&sign);
+    if(neg) dividend=(-dividend)&(((Wide)mask<<w)|mask);
+    if(divisor_neg) rhs=(-rhs)&mask;
+    if(!rhs) { fputs("division by zero\n",stderr);exit(6); }
+    Wide q=dividend/rhs;
+    U limit=is_signed ? sign-(neg==divisor_neg) : mask;
+    if(q>limit) { fputs("quotient overflow\n",stderr);exit(6); }
+    U value=remainder ? dividend%rhs : q;
+    return (remainder ? neg : neg!=divisor_neg) ? (-value)&mask : value;
+}
 static U recovered(const U args[6]);
 
 static void run(U args[6],int show_words) {

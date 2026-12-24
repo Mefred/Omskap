@@ -46,3 +46,13 @@ unsigned sort_words(unsigned *data, unsigned count) {
     partition_sort(data, count);
     return count ? data[count / 2] : 0;
 }
+
+unsigned long quotient(unsigned long a, unsigned long b, unsigned long c) {
+    unsigned long high = ((__uint128_t)a * c) >> 64;
+    unsigned long d = b | 1;
+    return (a / d) + (a % d) + high;
+}
+long signed_parts(long a, unsigned long b) {
+    long d = (long)(b & 65535) + 2;
+    return (a / d) ^ (a % d);
+}

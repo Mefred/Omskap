@@ -712,6 +712,8 @@ fn ssa_static_exports_execute_calls_frames_and_indexed_updates() -> Result<()> {
         for (name, input, expected) in [
             ("accumulate", "10 5 9", "4289532302"),
             ("wide", "10 1 3 2 5 6", "21"),
+            ("quotient", "99 6 4", "15"),
+            ("signed_parts", "99 5", "15"),
             (
                 "sort_words",
                 "@ 10 : 9 0 8 2 3 1 8 7 4 5",
@@ -891,6 +893,23 @@ fn stale_builder_cannot_replace_a_published_host_artifact() -> Result<()> {
     assert_eq!(
         inode,
         std::os::unix::fs::MetadataExt::ino(&fs::metadata(path)?)
+    );
+    Ok(())
+}
+
+#[test]
+fn segment_bases_are_symbolic_and_require_a_runtime_binding() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "segments.S");
+    p.discover(|_, _| true)?;
+    let report = omskap_core::ssa::Coverage::scan(&p, |_, _| true);
+    assert_eq!(report.lifted, 1);
+    let s = omskap_core::ssa::Graph::lift(&p.data.functions[&p.config.entry])?.listing();
+    assert!(s.contains("FS.base") && s.contains("GS.base"));
+    assert!(
+        omskap_core::ssa::backend::source(&p, p.config.entry)
+            .unwrap_err()
+            .to_string()
+            .contains("segment base")
     );
     Ok(())
 }

@@ -99,10 +99,14 @@ impl Builder {
         Ok(())
     }
     fn addr(&mut self, i: &I) -> Result<Id> {
-        ensure!(
-            !matches!(i.memory_segment(), R::FS | R::GS),
-            "TLS addressing"
-        );
+        let offset = self.offset(i)?;
+        if i.mnemonic() != M::Lea && matches!(i.memory_segment(), R::FS | R::GS) {
+            let base = self.get(if i.memory_segment() == R::FS { 22 } else { 23 });
+            return Ok(self.bin(Add, base, offset));
+        }
+        Ok(offset)
+    }
+    fn offset(&mut self, i: &I) -> Result<Id> {
         let mut a = self.k(i.memory_displacement64());
         if i.is_ip_rel_memory_operand() {
             return Ok(a);
@@ -385,6 +389,63 @@ impl Builder {
                 let a = self.read(i, 0)?;
                 let v = self.imm(Xor, a, u64::MAX);
                 self.write(i, v)?;
+            }
+            M::Cqo | M::Cdq | M::Cwd => {
+                let (lo, hi) = match i.mnemonic() {
+                    M::Cqo => (R::RAX, R::RDX),
+                    M::Cdq => (R::EAX, R::EDX),
+                    _ => (R::AX, R::DX),
+                };
+                let a = self.reg(lo)?;
+                let sign = self.bit(a, lo.size() as u8 * 8 - 1);
+                let zero = self.k(0);
+                let high = self.bin(Sub, zero, sign);
+                self.put(hi, high)?;
+            }
+            M::Div | M::Idiv | M::Mul | M::Imul if i.op_count() == 1 => {
+                let width = Self::width(i, 0)?;
+                let (lo, hi) = match width {
+                    8 => (R::AL, R::AH),
+                    16 => (R::AX, R::DX),
+                    32 => (R::EAX, R::EDX),
+                    _ => (R::RAX, R::RDX),
+                };
+                let low = self.reg(lo)?;
+                let rhs = self.read(i, 0)?;
+                let signed = matches!(i.mnemonic(), M::Idiv | M::Imul);
+                let (l, h) = if matches!(i.mnemonic(), M::Div | M::Idiv) {
+                    let high = self.reg(hi)?;
+                    let mut part = |remainder| {
+                        self.node(Op::Divide {
+                            low,
+                            high,
+                            rhs,
+                            width,
+                            signed,
+                            remainder,
+                        })
+                    };
+                    (part(false), part(true))
+                } else {
+                    let product = self.bin(Mul, low, rhs);
+                    let top = self.node(Op::MulHigh {
+                        a: low,
+                        b: rhs,
+                        width,
+                        signed,
+                    });
+                    let overflow = if signed {
+                        self.node(Op::SignedMulOverflow(low, rhs, width))
+                    } else {
+                        let zero = self.k(0);
+                        self.bin(Lt, zero, top)
+                    };
+                    self.set(CF, overflow);
+                    self.set(OF, overflow);
+                    (product, top)
+                };
+                self.put(lo, l)?;
+                self.put(hi, h)?;
             }
             M::Imul if i.op_count() >= 2 => {
                 let a = self.read(i, i.op_count() - 2)?;
