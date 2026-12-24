@@ -113,6 +113,10 @@ impl Desk {
                                 p.save()?;
                                 msg = "Saved".into()
                             }
+                            "Export" => {
+                                native::export(p, addr)?;
+                                msg = "Static executable saved in project".into();
+                            }
                             "Validate" => {
                                 native::validate(p, addr)?;
                                 msg = "Validation passed".into()
@@ -554,7 +558,8 @@ impl Render for Desk {
                     .child(button("Optimize", cx))
                     .child(if c.optimize { "-O3" } else { "-O0" })
                     .child(button("Validate", cx))
-                    .child("Compile + compare + benchmark   •   ELF arithmetic leaves only"),
+                    .child(button("Export", cx))
+                    .child("Linux ELF arithmetic leaves only"),
             )
             .child(caption(
                 p.data

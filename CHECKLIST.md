@@ -9,6 +9,7 @@
 - [x] Basic-block derivation, Graphviz DOT export and synchronized assembly/IR navigation. Both conditional paths smoke-tested in GPUI.
 - [x] Exact byte subset documented in README lifted to unsigned C, compiled to a native object without AI. Tests reject unsupported functions and altered IR.
 - [x] Typed u32 arithmetic steps and modular affine folding. Stripped optimized C and hand-written assembly tested against original instructions.
+- [x] Static standalone Linux CLI export for a single validated leaf. Tests cover detached execution, invalid inputs, wrapping and absence of dynamic linkage.
 - [x] Return-value comparison on 65,536 inputs, publish on success, persisted results and per-run CPU timings.
 - [x] Offline provider tests exercise context selection, persistent caching and spending guard.
 - [x] Reproducible assembly fixture and local formatting, strict lint, build and test commands. GitHub Actions workflow added, remote execution unverified.
@@ -27,6 +28,6 @@
 
 - [ ] Runtime tracing, runtime state, saturation thresholds, indirect target recovery, targeted execution and abstract interpretation.
 - [ ] Relocations, pointer scans, gap discovery, imports and unresolved dependency resolution.
-- [ ] Full semantic and optimized IR, type and structure recovery, general decompilation and standalone executable linking.
+- [ ] Full semantic and optimized IR, type and structure recovery, general decompilation and whole-program standalone linking.
 - [ ] SIMD, PGO, LTO, cache layout, platform replacement, shader reconstruction, graphics generation and unified memory optimization.
 - [ ] Global settings, additional OS/ABI targets, behavior-change permissions and AI optimization. No workload or quality modifications are applied.

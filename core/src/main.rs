@@ -4,7 +4,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let cmd = args
         .next()
-        .context("new DIR FILE | scan DIR | list DIR | show/cfg/validate/ai DIR HEX")?;
+        .context("new DIR FILE | scan DIR | list DIR | show/cfg/validate/export/ai DIR HEX")?;
     let dir = args.next().context("Missing project directory")?.into();
     let mut p = if cmd == "new" {
         Project::create(
@@ -35,7 +35,7 @@ fn main() -> Result<()> {
     match cmd.as_str() {
         "new" | "scan" => p.discover(|_, _| true)?,
         "list" => (),
-        "show" | "validate" | "ai" => {
+        "show" | "validate" | "export" | "ai" => {
             let addr = u64::from_str_radix(
                 args.next()
                     .context("Expected hex address")?
@@ -47,6 +47,7 @@ fn main() -> Result<()> {
                     "{:#?}",
                     p.data.functions.get(&addr).context("Unknown function")?
                 ),
+                "export" => println!("{}", native::export(&mut p, addr)?),
                 "validate" => println!("{}", native::validate(&mut p, addr)?),
                 _ => {
                     ai::reconstruct(&mut p, addr, &ai::OpenAi, &mut |_| true)?;

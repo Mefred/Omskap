@@ -27,6 +27,8 @@ target/debug/omskap-core scan /tmp/demo
 target/debug/omskap-core cfg /tmp/demo 401013 > /tmp/branch.dot
 target/debug/omskap-core show /tmp/demo 401020
 target/debug/omskap-core validate /tmp/demo 401020
+target/debug/omskap-core export /tmp/demo 401020
+/tmp/demo/leaf-401020-hybrid-O3 9    # prints 34
 target/debug/omskap /tmp/demo
 ```
 
@@ -38,6 +40,12 @@ The test suite also builds a stripped C function using the host compiler. To ins
 cc -O2 -nostdlib -static -s -fcf-protection=none -Wl,-e,score fixtures/score.c -o /tmp/score
 target/debug/omskap-core new /tmp/score-project /tmp/score
 ```
+
+### Export one supported function
+
+**Export** rebuilds and compares the selected leaf, then statically links the exact passing object with a small decimal command-line adapter. The host needs static libc development files (libc6-dev on Debian). The executable is saved alongside project.toml. Its filename contains the address, tuning profile and optimization level. Repeating export with the same settings replaces that file on success. Move it to another Linux x86-64 machine without the input, project or Rust runtime.
+
+The adapter accepts one unsigned decimal integer from 0 through 4294967295 and prints the unsigned return value. Invalid input exits with code 2. This interface runs only the selected arithmetic function. It does not reproduce the original executable's startup or I/O.
 
 ### Follow a branch
 

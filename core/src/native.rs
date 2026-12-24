@@ -8,6 +8,14 @@ pub fn lift(f: &Function) -> Result<String> {
 }
 
 pub fn validate(p: &mut Project, address: u64) -> Result<String> {
+    compile(p, address, false)
+}
+
+pub fn export(p: &mut Project, address: u64) -> Result<String> {
+    compile(p, address, true)
+}
+
+fn compile(p: &mut Project, address: u64, standalone: bool) -> Result<String> {
     ensure!(
         p.config.format == "Elf" && p.config.target == "Linux x86-64",
         "Linux ELF only"
@@ -87,9 +95,16 @@ int main(void){{
         );
     }
     let out = Command::new(dir.join("check")).output()?;
-    let name = format!("leaf-{address:x}-{profile}{level}.o");
+    let stem = format!("leaf-{address:x}-{profile}{level}");
     let report = if out.status.success() {
-        atomic(&p.dir.join(&name), &fs::read(dir.join("leaf.o"))?)?;
+        let name = if standalone {
+            link_runner(dir, &p.dir.join(&stem))?;
+            stem
+        } else {
+            let name = format!("{stem}.o");
+            atomic(&p.dir.join(&name), &fs::read(dir.join("leaf.o"))?)?;
+            name
+        };
         format!(
             "{name} passed 65536 inputs | {steps} | {}",
             String::from_utf8_lossy(&out.stdout)
@@ -101,4 +116,29 @@ int main(void){{
     p.save()?;
     ensure!(out.status.success(), "{report}");
     Ok(report)
+}
+
+// Link only the object that passed the harness in this private build directory.
+// Never load a previously published object from a project.
+fn link_runner(build: &std::path::Path, destination: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(build.join("runner.c"), include_str!("runner.c"))?;
+    let out = Command::new("cc")
+        .args(["-O2", "-static", "runner.c", "leaf.o", "-o", "runner"])
+        .current_dir(build)
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "Static link failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut artifact =
+        tempfile::NamedTempFile::new_in(destination.parent().context("Missing output directory")?)?;
+    std::io::copy(&mut fs::File::open(build.join("runner"))?, &mut artifact)?;
+    artifact
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(0o700))?;
+    artifact.as_file().sync_all()?;
+    artifact.persist(destination)?;
+    Ok(())
 }

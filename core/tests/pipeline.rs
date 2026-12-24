@@ -241,3 +241,39 @@ fn optimization_switch_controls_the_validated_leaf() -> Result<()> {
     assert_eq!(Project::open(p.dir)?.data.reports.len(), 2);
     Ok(())
 }
+
+#[test]
+fn standalone_elf_has_no_interpreter_and_runs_without_project() -> Result<()> {
+    use object::{Object, ObjectSegment};
+    let (dir, mut p) = fixture(false);
+    p.discover(|_, _| true)?;
+    let addr = *p.data.functions.keys().last().unwrap();
+    let report = native::export(&mut p, addr)?;
+    let file = p.dir.join(report.split_whitespace().next().unwrap());
+    let bytes = fs::read(&file)?;
+    let elf = object::File::parse(&*bytes)?;
+    assert!(elf.section_by_name(".interp").is_none());
+    assert!(elf.section_by_name(".dynamic").is_none());
+    assert!(elf.segments().any(|segment| segment.size() > 0));
+    let standalone = dir.path().join("detached");
+    fs::rename(&file, &standalone)?;
+    drop(p);
+    for x in [0u32, 1, 9, 1 << 31, u32::MAX] {
+        let output = Command::new(&standalone)
+            .env_clear()
+            .arg(x.to_string())
+            .output()?;
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout)?.trim(),
+            x.wrapping_mul(3).wrapping_add(7).to_string()
+        );
+    }
+    for input in ["", "-1", "1.5", "4294967296", "7x"] {
+        assert_eq!(
+            Command::new(&standalone).arg(input).output()?.status.code(),
+            Some(2)
+        );
+    }
+    Ok(())
+}
