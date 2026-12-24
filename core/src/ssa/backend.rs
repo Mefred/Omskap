@@ -27,6 +27,22 @@ fn expression(op: Op) -> String {
             width,
             signed,
         } => format!("mul_high(v{a},v{b},{width},{})", signed as u8),
+        Op::BitIndex(a, reverse) => {
+            if reverse {
+                format!("v{a} ? 63-__builtin_clzll(v{a}) : 0")
+            } else {
+                format!("v{a} ? __builtin_ctzll(v{a}) : 0")
+            }
+        }
+        Op::Copy {
+            src,
+            dst,
+            count,
+            stride,
+            bytes,
+            ..
+        } => format!("copy_elements(v{dst},v{src},v{count},v{stride},{bytes})"),
+        Op::RequireAligned(a, n) => format!("aligned(v{a},{n})"),
         Op::Param(n) => format!("s[{n}]"),
         Op::Const(n) => format!("{n}ULL"),
         Op::Bin(op, a, b) => {
@@ -122,7 +138,7 @@ pub fn source(p: &Project, root: u64) -> Result<String> {
     text.push_str("return NULL;}\n");
     writeln!(
         text,
-        "static U recovered(const U a[6]) {{ U s[22]={{0}},pc={root}ULL;
+        "static U recovered(const U a[6]) {{ U s[57]={{0}},pc={root}ULL;
     s[8]=a[0];s[7]=a[1];s[3]=a[2];s[2]=a[3];s[9]=a[4];s[10]=a[5];s[5]=STACK+65528;
     for(unsigned fuel=50000;fuel;--fuel) switch(pc) {{"
     )?;

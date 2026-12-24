@@ -6,12 +6,14 @@ use iced_x86::{
     ConditionCode as C, Decoder, Instruction as I, Mnemonic as M, OpKind as K, Register as R,
 };
 
+mod vector;
 const MEM: Slot = 0;
 const CF: Slot = 17;
 const ZF: Slot = 18;
 const SF: Slot = 19;
 const OF: Slot = 20;
 const PF: Slot = 21;
+const DF: Slot = 56;
 fn slot(r: R) -> Result<Slot> {
     ensure!(r.is_gpr(), "Unsupported register {r:?}");
     Ok(1 + r.full_register().number() as u8)
@@ -304,10 +306,9 @@ impl Builder {
     }
     fn shift(&mut self, i: &I) -> Result<()> {
         let w = Self::width(i, 0)?;
-        ensure!(w >= 32, "Narrow shift");
         let a = self.read(i, 0)?;
         let count = self.read(i, 1)?;
-        let count = self.imm(And, count, (w - 1).into());
+        let count = self.imm(And, count, if w == 64 { 63 } else { 31 });
         let old = [CF, OF, ZF, SF, PF].map(|slot| (slot, self.get(slot)));
         let left = i.mnemonic() == M::Shl;
         let raw = match i.mnemonic() {
@@ -326,7 +327,12 @@ impl Builder {
         } else {
             self.imm(Sub, count, 1)
         };
-        let shifted = self.bin(Shr, a, pos);
+        let shifted = if i.mnemonic() == M::Sar {
+            let signed = self.node(Op::SignExtend(a, w));
+            self.bin(Sar, signed, pos)
+        } else {
+            self.bin(Shr, a, pos)
+        };
         let carry = self.imm(And, shifted, 1);
         self.set(CF, carry);
         let of = match i.mnemonic() {
@@ -362,6 +368,109 @@ impl Builder {
         ensure!(!i.has_lock_prefix(), "Atomic instruction");
         match i.mnemonic() {
             M::Nop | M::Endbr64 => (),
+            M::Movq | M::Movd if i.op0_register().is_xmm() || i.op1_register().is_xmm() => {
+                self.move_scalar(i)?
+            }
+            M::Bsf | M::Bsr => {
+                let src = self.read(i, 1)?;
+                let prev = self.read(i, 0)?;
+                let zero = self.imm(Eq, src, 0);
+                self.set(ZF, zero);
+                let index = self.node(Op::BitIndex(src, i.mnemonic() == M::Bsr));
+                // Destination is unspecified on zero. Preserve its prior value.
+                let result = self.node(Op::Select(zero, prev, index));
+                self.write(i, result)?;
+            }
+            M::Cld | M::Std => {
+                let direction = self.k(u64::from(i.mnemonic() == M::Std));
+                self.set(DF, direction);
+            }
+            M::Movsb | M::Movsw | M::Movsd | M::Movsq
+                if i.op0_kind() == K::MemoryESRDI && i.op1_kind() == K::MemorySegRSI =>
+            {
+                ensure!(
+                    !matches!(i.memory_segment(), R::FS | R::GS),
+                    "Segmented string copy"
+                );
+                let bytes = match i.mnemonic() {
+                    M::Movsb => 1,
+                    M::Movsw => 2,
+                    M::Movsd => 4,
+                    _ => 8,
+                };
+                let repeated = i.has_rep_prefix() || i.has_repne_prefix();
+                let count = if repeated {
+                    self.reg(R::RCX)?
+                } else {
+                    self.k(1)
+                };
+                let src = self.reg(R::RSI)?;
+                let dst = self.reg(R::RDI)?;
+                let backwards = self.get(DF);
+                let up = self.k(bytes as u64);
+                let down = self.k(0u64.wrapping_sub(bytes as u64));
+                let stride = self.node(Op::Select(backwards, down, up));
+                let memory = self.get(MEM);
+                let effect = self.node(Op::Copy {
+                    memory,
+                    src,
+                    dst,
+                    count,
+                    stride,
+                    bytes,
+                });
+                self.set(MEM, effect);
+                let delta = self.bin(Mul, count, stride);
+                let next_src = self.bin(Add, src, delta);
+                let next_dst = self.bin(Add, dst, delta);
+                self.put(R::RSI, next_src)?;
+                self.put(R::RDI, next_dst)?;
+                if repeated {
+                    let zero = self.k(0);
+                    self.put(R::RCX, zero)?;
+                }
+            }
+            M::Punpcklqdq
+            | M::Punpckhqdq
+            | M::Shufpd
+            | M::Movdqa
+            | M::Movdqu
+            | M::Movaps
+            | M::Movups
+            | M::Movapd
+            | M::Movupd
+            | M::Pxor
+            | M::Xorps
+            | M::Xorpd
+            | M::Pand
+            | M::Andps
+            | M::Andpd
+            | M::Por
+            | M::Orps
+            | M::Orpd
+            | M::Paddq
+            | M::Psubq => self.vector(i)?,
+            M::Bt | M::Btc | M::Bts | M::Btr if i.op0_kind() == K::Register => {
+                let a = self.read(i, 0)?;
+                let b = self.read(i, 1)?;
+                let pos = self.imm(And, b, (Self::width(i, 0)? - 1).into());
+                let v = self.bin(Shr, a, pos);
+                let bit = self.imm(And, v, 1);
+                self.set(CF, bit);
+                if i.mnemonic() != M::Bt {
+                    let one = self.k(1);
+                    let mask = self.bin(Shl, one, pos);
+                    let value = match i.mnemonic() {
+                        M::Bts => self.bin(Or, a, mask),
+                        M::Btc => self.bin(Xor, a, mask),
+                        _ => {
+                            let keep = self.imm(Xor, mask, u64::MAX);
+                            self.bin(And, a, keep)
+                        }
+                    };
+                    self.write(i, value)?;
+                }
+            }
             M::Mov | M::Movzx | M::Movsx | M::Movsxd | M::Lea => {
                 let v = match i.mnemonic() {
                     M::Lea => self.addr(i)?,

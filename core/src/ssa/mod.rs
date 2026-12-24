@@ -35,6 +35,16 @@ pub enum Op {
     Const(u64),
     Bin(Binary, Id, Id),
     SignExtend(Id, u8),
+    RequireAligned(Id, u8),
+    BitIndex(Id, bool),
+    Copy {
+        memory: Id,
+        src: Id,
+        dst: Id,
+        count: Id,
+        stride: Id,
+        bytes: u8,
+    },
     SignedMulOverflow(Id, Id, u8),
     MulHigh {
         a: Id,
@@ -116,6 +126,20 @@ impl Graph {
             writeln!(s, "bb_{:x}(state):", b.address).unwrap();
             for (id, v) in b.values.iter().enumerate() {
                 let text = match v.op {
+                    Op::BitIndex(a, reverse) => {
+                        format!("{} %{a}", if reverse { "msb" } else { "lsb" })
+                    }
+                    Op::Copy {
+                        memory,
+                        src,
+                        dst,
+                        count,
+                        stride,
+                        bytes,
+                    } => format!(
+                        "copy{bytes} %{memory}, [%{src}] to [%{dst}], count %{count}, stride %{stride}"
+                    ),
+                    Op::RequireAligned(a, n) => format!("require_align {n}, %{a}"),
                     Op::Param(22) => "state[22] (FS.base)".into(),
                     Op::Param(23) => "state[23] (GS.base)".into(),
                     Op::Divide {

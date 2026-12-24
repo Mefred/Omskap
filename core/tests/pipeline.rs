@@ -913,3 +913,56 @@ fn segment_bases_are_symbolic_and_require_a_runtime_binding() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires requirements-trace.txt"]
+fn xmm_lanes_and_partial_registers_match_unicorn() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "lanes.S");
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    omskap_core::ssa::backend::export(
+        &mut p,
+        entry,
+        &omskap_core::probe::Case::parse("@ 0 : 1 2 3 4 5")?,
+    )?;
+    let path = p
+        .dir
+        .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+    let out = Command::new(&path)
+        .args("@ 0 : 1 2 3 4 5".split_whitespace())
+        .output()?;
+    assert_eq!(
+        String::from_utf8(out.stdout)?.trim(),
+        "21474836487 1 3 5 7 9"
+    );
+    assert_eq!(
+        Command::new(&path)
+            .arg("0x10000004")
+            .output()?
+            .status
+            .code(),
+        Some(7)
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires requirements-trace.txt"]
+fn directional_overlapping_copies_and_unpack_match_unicorn() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "copy.S");
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    let input = "@ : 1 2 3 4 5 6 7 8 9 10 11 12";
+    omskap_core::ssa::backend::export(&mut p, entry, &omskap_core::probe::Case::parse(input)?)?;
+    let path = p
+        .dir
+        .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+    let out = Command::new(&path)
+        .args(input.split_whitespace())
+        .output()?;
+    assert_eq!(
+        String::from_utf8(out.stdout)?.trim(),
+        "2 1 1 1 1 5 6 6 7 8 1 5 6"
+    );
+    Ok(())
+}

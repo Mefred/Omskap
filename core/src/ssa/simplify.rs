@@ -7,7 +7,19 @@ impl Op {
     fn operands(&mut self, mut visit: impl FnMut(&mut Id)) {
         match self {
             Self::Param(_) | Self::Const(_) => (),
-            Self::SignExtend(a, _) => visit(a),
+            Self::Copy {
+                memory,
+                src,
+                dst,
+                count,
+                stride,
+                ..
+            } => {
+                for id in [memory, src, dst, count, stride] {
+                    visit(id);
+                }
+            }
+            Self::BitIndex(a, _) | Self::RequireAligned(a, _) | Self::SignExtend(a, _) => visit(a),
             Self::Bin(_, a, b)
             | Self::MulHigh { a, b, .. }
             | Self::SignedMulOverflow(a, b, _)
@@ -41,7 +53,11 @@ impl Op {
     fn may_fault(self) -> bool {
         matches!(
             self,
-            Self::Load { .. } | Self::Store { .. } | Self::Divide { .. }
+            Self::Copy { .. }
+                | Self::Load { .. }
+                | Self::Store { .. }
+                | Self::RequireAligned(..)
+                | Self::Divide { .. }
         )
     }
 }

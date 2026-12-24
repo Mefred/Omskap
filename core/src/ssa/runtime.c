@@ -19,6 +19,10 @@ static unsigned char *region(U a, U n) {
     exit(3);
 }
 static const unsigned char *readonly(U a, U n);
+static U aligned(U a,U n){
+    if(a%n) { fputs("unaligned vector address\n",stderr);exit(7); }
+    return a;
+}
 static U load(U a, U n) {
     U x=0;
     const unsigned char *data=readonly(a,n);
@@ -27,6 +31,18 @@ static U load(U a, U n) {
 }
 static U store(U a,U x,U n) {
     memcpy(region(a,n),&x,n);
+    return 0;
+}
+// Preserve overlapping string-copy behavior, including backwards walks.
+static U copies_left;
+static U copy_elements(U dst,U src,U count,U stride,U bytes){
+    if(count>copies_left) { fputs("copy budget exhausted\n",stderr);exit(5); }
+    copies_left-=count;
+    for(U i=0;i<count;++i){
+        store(dst,load(src,bytes),bytes);
+        src+=stride;
+        dst+=stride;
+    }
     return 0;
 }
 static U sext(U x,unsigned w) {
@@ -67,6 +83,7 @@ static U divide(U hi,U lo,U rhs,unsigned w,int is_signed,int remainder) {
 static U recovered(const U args[6]);
 
 static void run(U args[6],int show_words) {
+    copies_left=50000;
     memset(stack_bytes,0,sizeof stack_bytes);
     store(STACK+65528,STOP,8);
     U result=recovered(args);
