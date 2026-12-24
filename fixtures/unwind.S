@@ -3,7 +3,13 @@
 .text
 .global _start
 _start:
+#ifndef PE
+ .cfi_startproc
+#endif
  ret
+#ifndef PE
+ .cfi_endproc
+#endif
 hidden:
 #ifndef PE
  .cfi_startproc

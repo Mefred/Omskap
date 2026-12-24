@@ -47,11 +47,20 @@ pub struct Function {
     pub address: u64,
     pub name: String,
     pub evidence: String,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub additional_evidence: BTreeSet<String>,
     pub calls: BTreeSet<u64>,
     pub code: Vec<Instruction>,
     pub incomplete: bool,
 }
 impl Function {
+    pub fn sources(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.evidence.as_str())
+            .chain(self.additional_evidence.iter().map(String::as_str))
+    }
+    pub fn provenance(&self) -> String {
+        self.sources().collect::<Vec<_>>().join(" + ")
+    }
     pub fn size(&self) -> usize {
         self.code.iter().map(|i| i.bytes.len()).sum()
     }
@@ -176,6 +185,12 @@ impl Project {
         queue.extend(unwind::candidates(&file));
         let mut seen = BTreeSet::new();
         while let Some((address, evidence)) = queue.pop_front() {
+            // Record corroborating evidence even for visited or restored targets.
+            if let Some(f) = self.data.functions.get_mut(&address)
+                && evidence != f.evidence
+            {
+                f.additional_evidence.insert(evidence.into());
+            }
             if !seen.insert(address) || at(address).is_none() {
                 continue;
             }
@@ -190,6 +205,7 @@ impl Project {
                 let mut f = Function {
                     address,
                     evidence: evidence.into(),
+                    additional_evidence: BTreeSet::new(),
                     name: names
                         .get(&address)
                         .cloned()

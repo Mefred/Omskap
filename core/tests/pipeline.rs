@@ -152,3 +152,32 @@ fn unwind_reaches_uncalled_stripped_functions() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn corroborating_sources_survive_rescan_and_legacy_snapshots() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "unwind.S");
+    let entry = p.config.entry;
+    p.discover(|_, _| true)?;
+    assert_eq!(p.data.functions[&entry].provenance(), "entry + ELF unwind");
+    let mut reopened = Project::open(p.dir)?;
+    assert_eq!(reopened.data.functions[&entry].sources().count(), 2);
+    // Earlier snapshots contain only the first source.
+    reopened
+        .data
+        .functions
+        .get_mut(&entry)
+        .unwrap()
+        .additional_evidence
+        .clear();
+    reopened.save()?;
+    let mut restored = Project::open(reopened.dir)?;
+    assert_eq!(restored.data.functions[&entry].provenance(), "entry");
+    for _ in 0..2 {
+        restored.discover(|_, _| true)?;
+    }
+    assert_eq!(
+        restored.data.functions[&entry].provenance(),
+        "entry + ELF unwind"
+    );
+    Ok(())
+}

@@ -81,7 +81,7 @@ impl Desk {
                             "Search" => {
                                 let query = dialog(&[
                                     "--entry",
-                                    "--text=Function name or hex address (blank clears)",
+                                    "--text=Name, hex address or discovery source (blank clears)",
                                 ])?;
                                 let _ = tx.send(Event::Search(query));
                                 previous.context("No project")?
@@ -354,6 +354,8 @@ impl Render for Desk {
             .values()
             .filter(|f| {
                 self.query.is_empty()
+                    || f.sources()
+                        .any(|source| source.to_lowercase().contains(&self.query))
                     || f.name.to_lowercase().contains(&self.query)
                     || format!("{:x}", f.address).contains(&self.query)
             })
@@ -374,6 +376,12 @@ impl Render for Desk {
                     .hover(|d| d.bg(rgb(0x334559)))
                     .cursor_pointer()
                     .child(f.name.clone())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x9eb3cd))
+                            .child(f.provenance()),
+                    )
                     .child(caption(format!(
                         "{id:x}   {} B   {} calls   {}",
                         f.size(),
@@ -413,7 +421,7 @@ impl Render for Desk {
             let mut graph = row()
                 .flex_wrap()
                 .child(caption("CALL GRAPH"))
-                .child(format!("{}  /  {}", f.name, f.evidence));
+                .child(format!("{}  /  {}", f.name, f.provenance()));
             for n in p
                 .data
                 .functions

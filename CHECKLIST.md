@@ -15,7 +15,7 @@
 ## Partial
 
 - [ ] UI project management uses Zenity for file, search and model dialogs. New and Open dialog flows need full desktop regression tests. Discovery reports counts while running. Pause/resume/cancel act between functions. No task queue or full log viewer.
-- [ ] One-hop call navigation shows up to 12 neighbors. GPUI provides block links without a graphical block layout. Symbols, entry, unwind records and direct calls supply first-discovery evidence only. No calibrated confidence.
+- [ ] One-hop call navigation shows up to 12 neighbors. GPUI provides block links without a graphical block layout. Symbols, entry, unwind records and direct calls are tracked together on each candidate. No calibrated confidence.
 - [ ] JSON snapshots are suitable for small projects. Need indexed storage, migration, concurrency control, per-function invalidation and durable operation history. Pseudocode regenerates from stored IR.
 - [ ] OpenAI Responses API transport implemented. Live credentials and streaming unverified. Per-project model, effort, output limit and optional estimated budget. One GUI operation at a time. No automatic retries or provider-wide limiter. Cancellation waits for stream activity.
 - [ ] Structured drafts remain review-only. Historical drafts are retained in JSON. Need version selection, diff, validation, acceptance and rollback. Neighbor summaries are available without a recovered type system.
