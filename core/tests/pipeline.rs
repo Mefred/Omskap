@@ -966,3 +966,40 @@ fn directional_overlapping_copies_and_unpack_match_unicorn() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn external_jump_edges_do_not_duplicate_unwind_bodies() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "tail.S");
+    p.discover(|_, _| true)?;
+    let p = Project::open(p.dir)?;
+    let f = &p.data.functions[&p.config.entry];
+    assert_eq!(f.code.len(), 4);
+    assert_eq!(f.tail_targets.len(), 2);
+    assert_eq!(f.calls, f.tail_targets);
+    for dest in &f.tail_targets {
+        assert!(
+            p.data.functions[dest]
+                .sources()
+                .any(|s| s == "cross-function jump")
+        );
+    }
+    omskap_core::ssa::backend::source(&p, p.config.entry)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires requirements-trace.txt"]
+fn tail_links_reuse_the_return_address() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "tail.S");
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    omskap_core::ssa::backend::export(&mut p, entry, &Default::default())?;
+    let path = p
+        .dir
+        .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+    for (input, want) in [("0", "17"), ("1", "10")] {
+        let out = Command::new(&path).arg(input).output()?;
+        assert_eq!(String::from_utf8(out.stdout)?.trim(), want);
+    }
+    Ok(())
+}

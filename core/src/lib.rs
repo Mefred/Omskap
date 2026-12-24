@@ -57,6 +57,8 @@ pub struct Function {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub additional_evidence: BTreeSet<String>,
     pub calls: BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub tail_targets: BTreeSet<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inferred_calls: BTreeMap<u64, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -198,6 +200,13 @@ impl Project {
         let mut queue = VecDeque::from([(file.entry(), "entry")]);
         queue.extend(names.keys().map(|&a| (a, "symbol")));
         queue.extend(unwind::candidates(&file));
+        // Freeze independent boundaries so traversal order cannot change
+        // a function body. Calls inferred during this scan remain hypotheses.
+        let boundaries: BTreeSet<_> = queue
+            .iter()
+            .map(|&(ip, _)| ip)
+            .filter(|&ip| at(ip).is_some())
+            .collect();
         let tables = ssa::tables::tables(&file)?;
         let observed = probe::observed(self)?;
         queue.extend(observed.values().flatten().map(|&a| (a, "emulated call")));
@@ -218,29 +227,32 @@ impl Project {
             if !progress(count, queue.len() + 1) {
                 break;
             }
-            if self
-                .data
-                .functions
-                .get(&address)
-                .and_then(|f| f.truncated_at)
-                .is_some_and(|limit| limit < self.config.max_instructions)
-            {
-                self.data.functions.remove(&address);
-            }
-            if !self.data.functions.contains_key(&address) {
-                if self.data.functions.len() == count && count >= self.config.max_functions {
-                    break;
+            let previous = self.data.functions.get(&address);
+            let refresh = previous.is_some_and(|f| {
+                f.truncated_at
+                    .is_some_and(|limit| limit < self.config.max_instructions)
+                    || f.code.iter().any(|i| {
+                        (i.ip != address && boundaries.contains(&i.ip))
+                            || (i.op == "Hlt" && !i.successors.is_empty())
+                    })
+            });
+            if previous.is_none() || refresh {
+                if previous.is_none() && count >= self.config.max_functions {
+                    continue;
                 }
                 let mut f = Function {
                     address,
-                    evidence: evidence.into(),
-                    additional_evidence: BTreeSet::new(),
+                    evidence: previous.map_or_else(|| evidence.into(), |f| f.evidence.clone()),
+                    additional_evidence: previous
+                        .map(|f| f.additional_evidence.clone())
+                        .unwrap_or_default(),
                     name: names
                         .get(&address)
                         .cloned()
                         .unwrap_or_else(|| format!("sub_{address:x}")),
                     code: vec![],
                     calls: BTreeSet::new(),
+                    tail_targets: BTreeSet::new(),
                     inferred_calls: BTreeMap::new(),
                     candidate_calls: BTreeMap::new(),
                     truncated_at: None,
@@ -269,6 +281,10 @@ impl Project {
                     let next = i.next_ip();
                     let dest = i.near_branch_target();
                     let successors = match i.flow_control() {
+                        Flow::Next if i.mnemonic() == iced_x86::Mnemonic::Hlt => {
+                            f.incomplete = true;
+                            vec![]
+                        }
                         Flow::Next => vec![next],
                         Flow::Call if i.is_call_near() => {
                             f.calls.insert(dest);
@@ -286,7 +302,23 @@ impl Project {
                             vec![]
                         }
                     };
-                    todo.extend(&successors);
+                    for &target in &successors {
+                        if target == address || !boundaries.contains(&target) {
+                            todo.push_back(target);
+                        } else if target == dest
+                            && matches!(
+                                i.flow_control(),
+                                Flow::ConditionalBranch | Flow::UnconditionalBranch
+                            )
+                        {
+                            f.tail_targets.insert(target);
+                            f.calls.insert(target);
+                        } else {
+                            // Fallthrough into a new entry may indicate an
+                            // unrecognized no-return call. Don't guess an edge.
+                            f.incomplete = true;
+                        }
+                    }
                     f.code.push(Instruction {
                         ip,
                         bytes: raw[..i.len()].to_vec(),
@@ -352,7 +384,9 @@ impl Project {
             queue.extend(f.calls.iter().map(|&a| {
                 (
                     a,
-                    if dynamic.contains(&a) {
+                    if f.tail_targets.contains(&a) {
+                        "cross-function jump"
+                    } else if dynamic.contains(&a) {
                         "emulated call"
                     } else if inferred.contains(&a) {
                         "SSA indirect call"
