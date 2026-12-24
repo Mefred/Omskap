@@ -118,6 +118,12 @@ fn compile_with(
     let dir = temp.path();
     fs::write(dir.join("reference.s"), reference)?;
     fs::write(dir.join("leaf.c"), emit(&program, p.config.optimize))?;
+    let boundaries = program.boundary_inputs();
+    let cases = boundaries
+        .iter()
+        .map(|n| format!("{n}u,"))
+        .collect::<String>();
+    fs::write(dir.join("cases.inc"), cases)?;
     fs::write(dir.join("check.c"), include_str!("check.c"))?;
     let level = if p.config.optimize { "-O3" } else { "-O0" };
     let (tune, profile) = tuning(&p.config.cpu)?;

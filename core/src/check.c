@@ -8,7 +8,8 @@ extern uint32_t recovered(uint32_t), original(uint32_t);
 int main(void) {
     static const uint32_t edges[] = {
         0, UINT32_MAX, 0x80000000u, 0x7fffffffu, 1, 2, 3, 7, 9,
-        127, 128, 255, 256, 65535, 65536, 0xaaaaaaaau, 0x55555555u
+        127, 128, 255, 256, 65535, 65536, 0xaaaaaaaau, 0x55555555u,
+#include "cases.inc"
     };
     uint32_t seed = 0x12345678u;
     for (unsigned i = 0; i < 65536; ++i) {

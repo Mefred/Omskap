@@ -14,6 +14,7 @@ pub mod leaf;
 pub mod native;
 mod process;
 pub mod program;
+mod scalar;
 mod unwind;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

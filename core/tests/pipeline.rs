@@ -428,3 +428,73 @@ fn rebuild_refuses_unknown_startup_or_missing_helper() -> Result<()> {
     assert!(p.data.runs.is_empty());
     Ok(())
 }
+
+fn compiler_fixture(name: &str) -> Result<(tempfile::TempDir, Project)> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("scalars");
+    let status = Command::new("gcc")
+        .args([
+            "-O2",
+            "-nostdlib",
+            "-static",
+            "-s",
+            "-fcf-protection=none",
+            &format!("-Wl,-e,{name}"),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/scalars.c"),
+            "-o",
+        ])
+        .arg(&input)
+        .status()?;
+    assert!(status.success());
+    let mut p = Project::create(dir.path().join("project"), &input)?;
+    p.discover(|_, _| true)?;
+    Ok((dir, p))
+}
+
+#[test]
+fn compiler_register_paths_match_original_and_known_outputs() -> Result<()> {
+    for (name, x, expected) in [
+        ("clamp", 4000u32, 1000u32),
+        ("blend", 129, ((129 << 6) ^ (129 >> 7)) + 129 * 31),
+        ("magnitude", u32::MAX, 1),
+        ("select_score", 123456789, 31),
+    ] {
+        let (_dir, mut p) = compiler_fixture(name)?;
+        let entry = p.config.entry;
+        let program = native::preflight(&p, entry)?;
+        if name == "select_score" {
+            assert!(
+                [x - 1, x, x + 1]
+                    .iter()
+                    .all(|n| program.boundary_inputs().contains(n))
+            );
+        }
+        native::export(&mut p, entry)?;
+        let path = p.dir.join(p.data.runs[0].artifact.as_ref().unwrap());
+        let out = Command::new(path).arg(x.to_string()).output()?;
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8(out.stdout)?.trim(),
+            expected.to_string(),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn scalar_preflight_rejects_memory_undefined_registers_and_extra_bytes() -> Result<()> {
+    let (_dir, mut p) = compiler_fixture("blend")?;
+    let entry = p.config.entry;
+    for bytes in [
+        vec![0x8b, 0x07],
+        vec![0x89, 0x07],
+        vec![0x89, 0xf0],
+        vec![0x89, 0xfb],
+        vec![0x90, 0x90],
+    ] {
+        p.data.functions.get_mut(&entry).unwrap().code[0].bytes = bytes;
+        assert!(native::preflight(&p, entry).is_err());
+    }
+    Ok(())
+}

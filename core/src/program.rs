@@ -1,5 +1,6 @@
 //! Bounded, pure u32 -> u32 call graphs. Derive transfers from exact
 //! encodings rather than trusting cached disassembly or successor metadata.
+use crate::scalar::Scalar;
 use crate::{Function, Instruction, Project, leaf::Leaf};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -16,6 +17,7 @@ fn indent(text: &str) -> String {
 
 enum Path {
     Arithmetic(Leaf),
+    Scalar(Scalar),
     Constant(u32),
     Call(u64),
 }
@@ -43,10 +45,14 @@ impl Path {
                 _ => (),
             }
         }
-        Ok(Self::Arithmetic(Leaf::decode_path(code)?))
+        if let Ok(leaf) = Leaf::decode_path(code) {
+            return Ok(Self::Arithmetic(leaf));
+        }
+        Ok(Self::Scalar(Scalar::decode(code)?))
     }
     fn emit(&self, optimize: bool) -> String {
         match self {
+            Self::Scalar(s) => s.body.clone(),
             Self::Arithmetic(leaf) if optimize => leaf.folded().emit(),
             Self::Arithmetic(leaf) => leaf.emit(),
             Self::Constant(n) => format!("return {n}u;"),
@@ -55,6 +61,7 @@ impl Path {
     }
     fn steps(&self, optimize: bool) -> usize {
         match self {
+            Self::Scalar(s) => s.steps,
             Self::Arithmetic(leaf) if optimize => leaf.folded().0.len(),
             Self::Arithmetic(leaf) => leaf.0.len(),
             _ => 1,
@@ -184,6 +191,19 @@ impl Program {
     }
     pub fn body(&self, optimize: bool) -> String {
         self.units[&self.root].body(optimize)
+    }
+    pub fn boundary_inputs(&self) -> BTreeSet<u32> {
+        let mut inputs = BTreeSet::new();
+        for unit in self.units.values() {
+            for path in std::iter::once(&unit.normal).chain(&unit.zero) {
+                if let Path::Scalar(s) = path {
+                    for &n in &s.boundaries {
+                        inputs.extend([n.wrapping_sub(1), n, n.wrapping_add(1)]);
+                    }
+                }
+            }
+        }
+        inputs
     }
     pub fn count(&self) -> usize {
         self.units.len()
