@@ -104,6 +104,18 @@ fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 impl Project {
+    pub fn set_profile(&mut self, profile: &str) -> Result<()> {
+        let (cpu, gpu, api) = match profile {
+            "meteor" => ("Intel Meteor Lake", "Xe-LPG", "Vulkan"),
+            "generic" => ("Generic x86-64", "None", "None"),
+            "host" => ("Host CPU", "None", "None"),
+            _ => anyhow::bail!("Expected meteor, generic or host"),
+        };
+        self.config.cpu = cpu.into();
+        self.config.gpu = gpu.into();
+        self.config.graphics = api.into();
+        self.save_history()
+    }
     pub fn create(dir: PathBuf, input: &Path) -> Result<Self> {
         let bytes = fs::read(input)?;
         let file = object::File::parse(&*bytes)?;

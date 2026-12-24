@@ -54,6 +54,14 @@ impl Project {
         Ok(p)
     }
     pub(crate) fn checkpoint(&mut self, dirty: Option<&BTreeSet<u64>>) -> Result<()> {
+        self.commit_with(dirty, || Ok(()))
+    }
+
+    pub(crate) fn commit_with(
+        &mut self,
+        dirty: Option<&BTreeSet<u64>>,
+        publish: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let dest = self.dir.join(DB);
         let temp = if self.revision == 0 {
             Some(tempfile::NamedTempFile::new_in(&self.dir)?)
@@ -126,6 +134,9 @@ impl Project {
                 }
             }
         }
+        // SQLite's immediate transaction excludes stale publishers. An
+        // interrupted rename/commit still needs filesystem-level recovery.
+        publish()?;
         tx.commit()?;
         drop(db);
         if let Some(temp) = temp {

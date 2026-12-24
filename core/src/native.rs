@@ -35,6 +35,7 @@ pub fn last_report(p: &Project, address: u64) -> Option<&str> {
 pub(crate) fn tuning(cpu: &str) -> Result<(&'static str, &'static str)> {
     match cpu {
         "Intel Meteor Lake" => Ok(("-mtune=alderlake", "hybrid")),
+        "Host CPU" => Ok(("-march=native", "host")),
         "Generic x86-64" => Ok(("-mtune=generic", "generic")),
         _ => anyhow::bail!("Unsupported CPU profile"),
     }
@@ -165,15 +166,13 @@ fn compile_with(
         let name = if let Some(start) = startup {
             let status = start.link_and_compare(dir)?;
             process_result = format!("exit {status} | ");
-            publish_runner(dir, &p.dir.join(&stem))?;
+
             stem
         } else if matches!(output, Output::Adapter) {
-            link_runner(dir, &p.dir.join(&stem), program.is_buffer())?;
+            link_runner(dir, program.is_buffer())?;
             stem
         } else {
-            let name = format!("{stem}.o");
-            atomic(&p.dir.join(&name), &fs::read(dir.join("leaf.o"))?)?;
-            name
+            format!("{stem}.o")
         };
         artifact = Some(name.clone());
         format!(
@@ -188,6 +187,18 @@ fn compile_with(
         };
         format!("{address:x} rejected | {detail}")
     };
+    record_run(p, address, dir, artifact, report)
+}
+
+pub(crate) fn record_run(
+    p: &mut Project,
+    address: u64,
+    dir: &Path,
+    artifact: Option<String>,
+    report: String,
+) -> Result<String> {
+    let destination = artifact.as_ref().map(|name| p.dir.join(name));
+    let revision = p.revision();
     p.data.runs.push(Run {
         address,
         cpu: p.config.cpu.clone(),
@@ -197,8 +208,22 @@ fn compile_with(
         report_index: p.data.reports.len(),
     });
     p.data.reports.push(report.clone());
-    p.save_history()?;
-    if !out.status.success() {
+    let result = p.commit_with(Some(&BTreeSet::new()), || {
+        if let Some(path) = &destination {
+            if path.extension().is_some_and(|ext| ext == "o") {
+                atomic(path, &fs::read(dir.join("leaf.o"))?)?;
+            } else {
+                publish_runner(dir, path)?;
+            }
+        }
+        Ok(())
+    });
+    if result.is_err() && revision == p.revision() {
+        p.data.reports.pop();
+        p.data.runs.pop();
+    }
+    result?;
+    if destination.is_none() {
         return Err(Rejected(report).into());
     }
     Ok(report)
@@ -206,7 +231,7 @@ fn compile_with(
 
 // Link only the object that passed the harness in this private build directory.
 // Never load a previously published object from a project.
-fn link_runner(build: &std::path::Path, destination: &std::path::Path, buffer: bool) -> Result<()> {
+fn link_runner(build: &Path, buffer: bool) -> Result<()> {
     let mode = if buffer { "#define BUFFER_ABI 1\n" } else { "" };
     fs::write(
         build.join("runner.c"),
@@ -221,9 +246,9 @@ fn link_runner(build: &std::path::Path, destination: &std::path::Path, buffer: b
         "Static link failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    publish_runner(build, destination)
+    Ok(())
 }
-pub(crate) fn publish_runner(build: &Path, destination: &Path) -> Result<()> {
+fn publish_runner(build: &Path, destination: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mut artifact =
         tempfile::NamedTempFile::new_in(destination.parent().context("Missing output directory")?)?;

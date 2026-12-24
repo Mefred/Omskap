@@ -209,7 +209,8 @@ fn cases(seed: &Case) -> Vec<Case> {
 
 pub fn export(p: &mut Project, root: u64, seed: &Case) -> Result<String> {
     let code = source(p, root)?;
-    let outcome = compare(p, root, seed, code);
+    let dir = tempfile::tempdir()?;
+    let outcome = compare(p, root, seed, code, dir.path());
     let (artifact, report) = match outcome {
         Ok((name, report)) => (Some(name), report),
         Err(e) => (
@@ -217,28 +218,19 @@ pub fn export(p: &mut Project, root: u64, seed: &Case) -> Result<String> {
             format!("SSA export rejected at {root:x} for {:?}: {e:#}", seed.args),
         ),
     };
-    let rejected = artifact.is_none();
-    p.data.runs.push(native::Run {
-        address: root,
-        cpu: p.config.cpu.clone(),
-        target: p.config.target.clone(),
-        optimized: p.config.optimize,
-        artifact,
-        report_index: p.data.reports.len(),
-    });
-    p.data.reports.push(report.clone());
-    p.save_history()?;
-    if rejected {
-        return Err(native::Rejected(report).into());
-    }
-    Ok(report)
+    native::record_run(p, root, dir.path(), artifact, report)
 }
 
-fn compare(p: &Project, root: u64, seed: &Case, code: String) -> Result<(String, String)> {
+fn compare(
+    p: &Project,
+    root: u64,
+    seed: &Case,
+    code: String,
+    cwd: &std::path::Path,
+) -> Result<(String, String)> {
     let cases = cases(seed);
     let reference = probe::run(p, root, &cases, false)?;
-    let dir = tempfile::tempdir()?;
-    let cwd = dir.path();
+
     fs::write(cwd.join("unit.c"), code)?;
     let (tune, profile) = native::tuning(&p.config.cpu)?;
     let level = if p.config.optimize { "-O3" } else { "-O0" };
@@ -297,7 +289,7 @@ fn compare(p: &Project, root: u64, seed: &Case, code: String) -> Result<(String,
     }
     ensure!(lines.next().is_none(), "Extra output");
     let name = format!("ssa-{root:x}-{profile}{level}");
-    native::publish_runner(cwd, &p.dir.join(&name))?;
+
     let report = format!(
         "{name} passed {} Unicorn cases • RAX + 256 bytes",
         cases.len()

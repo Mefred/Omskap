@@ -191,18 +191,20 @@ impl Desk {
                                 };
                             }
                             "Target" => {
-                                let c = &mut p.config;
-                                let meteor = c.cpu != "Intel Meteor Lake";
-                                (c.cpu, c.gpu, c.graphics) = if meteor {
-                                    ("Intel Meteor Lake".into(), "Xe-LPG".into(), "Vulkan".into())
-                                } else {
-                                    ("Generic x86-64".into(), "None".into(), "None".into())
+                                let next = match p.config.cpu.as_str() {
+                                    "Intel Meteor Lake" => "generic",
+                                    "Generic x86-64" => "host",
+                                    _ => "meteor",
                                 };
-                                p.save()?;
+                                p.set_profile(next)?;
+                                if next == "host" {
+                                    msg = "Host instruction set • artifacts may require this CPU"
+                                        .into();
+                                }
                             }
                             "Optimize" => {
                                 p.config.optimize = !p.config.optimize;
-                                p.save()?;
+                                p.save_history()?;
                             }
                             "Model" => {
                                 p.config.model = dialog(&[
@@ -327,6 +329,9 @@ impl Desk {
                                                         s.detail = None;
                                                         s.selected = p.config.entry;
                                                         s.page = 0;
+                                                    }
+                                                    if matches!(action, "Discover" | "Optimize") {
+                                                        s.detail = None;
                                                     }
                                                     s.project = Some(p);
                                                     s.status = msg;

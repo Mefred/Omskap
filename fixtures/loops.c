@@ -23,3 +23,26 @@ unsigned long wide(unsigned long a, unsigned long b, unsigned long c,
     unsigned overflow = __builtin_mul_overflow((long)e, (long)f, &product);
     return ((x + y) >> 64) ^ ((x - y) >> 64) ^ (unsigned long)product ^ overflow;
 }
+
+// In-place, recursive partition sort with data-dependent control flow.
+static __attribute__((noinline)) void partition_sort(unsigned *base, unsigned count) {
+    if (count < 2) return;
+    unsigned pivot = base[count - 1];
+    unsigned next = 0;
+    for (unsigned i = 0; i < count - 1; ++i) {
+        if (base[i] < pivot) {
+            unsigned item = base[i];
+            base[i] = base[next];
+            base[next++] = item;
+        }
+    }
+    base[count - 1] = base[next];
+    base[next] = pivot;
+    partition_sort(base, next);
+    partition_sort(base + next + 1, count - next - 1);
+}
+
+unsigned sort_words(unsigned *data, unsigned count) {
+    partition_sort(data, count);
+    return count ? data[count / 2] : 0;
+}

@@ -712,6 +712,11 @@ fn ssa_static_exports_execute_calls_frames_and_indexed_updates() -> Result<()> {
         for (name, input, expected) in [
             ("accumulate", "10 5 9", "4289532302"),
             ("wide", "10 1 3 2 5 6", "21"),
+            (
+                "sort_words",
+                "@ 10 : 9 0 8 2 3 1 8 7 4 5",
+                "5 0 1 2 3 4 5 7 8 8 9",
+            ),
             ("transform", "@ 4 1 : 3 2 9 8", "45 2 10 5 28"),
         ] {
             let (_dir, mut p) = loops(name, level)?;
@@ -865,5 +870,27 @@ fn graph_reconstruction_resumes_in_dependency_order_and_reuses_context() -> Resu
         .calls
         .insert(root);
     assert_eq!(ai::plan(&p, root, 2)?, vec![helper, root]);
+    Ok(())
+}
+
+#[test]
+fn stale_builder_cannot_replace_a_published_host_artifact() -> Result<()> {
+    let (_dir, mut p) = fixture(false);
+    p.discover(|_, _| true)?;
+    p.set_profile("host")?;
+    let mut stale = Project::open(p.dir.clone())?;
+    let entry = *p.data.functions.keys().last().unwrap();
+    native::export(&mut p, entry)?;
+    let name = p.data.runs.last().unwrap().artifact.as_ref().unwrap();
+    assert!(name.contains("host"));
+    let path = p.dir.join(name);
+    let inode = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&path)?);
+    let err = native::export(&mut stale, entry).unwrap_err();
+    assert!(err.to_string().contains("changed on disk"));
+    assert!(stale.data.runs.is_empty());
+    assert_eq!(
+        inode,
+        std::os::unix::fs::MetadataExt::ino(&fs::metadata(path)?)
+    );
     Ok(())
 }
