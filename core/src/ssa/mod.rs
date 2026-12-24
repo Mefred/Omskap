@@ -9,11 +9,12 @@ use std::fmt::Write;
 
 mod analysis;
 pub mod backend;
+mod simplify;
 mod x86;
 
 pub type Id = usize;
 pub type Slot = u8;
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Hash, PartialEq, Eq)]
 pub enum Binary {
     Add,
     Sub,
@@ -27,12 +28,13 @@ pub enum Binary {
     Eq,
     Lt,
 }
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Hash, PartialEq, Eq)]
 pub enum Op {
     Param(Slot),
     Const(u64),
     Bin(Binary, Id, Id),
     SignExtend(Id, u8),
+    SignedMulOverflow(Id, Id, u8),
     Select(Id, Id, Id),
     Load {
         memory: Id,
@@ -51,7 +53,7 @@ pub struct Value {
     pub ip: u64,
     pub op: Op,
 }
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Hash, PartialEq, Eq)]
 pub enum Exit {
     Jump(u64),
     Branch {
@@ -103,6 +105,7 @@ impl Graph {
                     Op::Const(n) => format!("0x{n:x}"),
                     Op::Bin(op, a, c) => format!("{op:?} %{a}, %{c}"),
                     Op::SignExtend(x, w) => format!("sext{w} %{x}"),
+                    Op::SignedMulOverflow(a, b, w) => format!("smul_overflow{w} %{a}, %{b}"),
                     Op::Select(c, t, f) => format!("select %{c}, %{t}, %{f}"),
                     Op::Load {
                         memory,
@@ -121,7 +124,18 @@ impl Graph {
             for (slot, id) in &b.outputs {
                 writeln!(s, "  out[{slot}] = %{id}").unwrap();
             }
-            writeln!(s, "  {:x?}\n", b.exit).unwrap();
+            let exit = match b.exit {
+                Exit::Jump(t) => format!("Jump bb_{t:x}"),
+                Exit::Branch {
+                    condition,
+                    taken,
+                    otherwise,
+                } => format!("Branch %{condition}, bb_{taken:x}, bb_{otherwise:x}"),
+                Exit::Call { target, resume } => format!("Call %{target}, resume bb_{resume:x}"),
+                Exit::Indirect(id) => format!("Indirect %{id}"),
+                Exit::Return(id) => format!("Return %{id}"),
+            };
+            writeln!(s, "  {exit}\n").unwrap();
         }
         s
     }

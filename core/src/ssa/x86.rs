@@ -243,21 +243,39 @@ impl Builder {
             }
         };
         let op = match m {
-            M::Add | M::Inc => Add,
-            M::Sub | M::Cmp | M::Dec | M::Neg => Sub,
+            M::Add | M::Adc | M::Inc => Add,
+            M::Sub | M::Sbb | M::Cmp | M::Dec | M::Neg => Sub,
             M::And | M::Test => And,
             M::Or => Or,
             _ => Xor,
         };
         let full = self.bin(op, a, b);
-        let result = self.trunc(full, w);
+        let first = self.trunc(full, w);
+        let carry_in = matches!(m, M::Adc | M::Sbb);
+        let result = if carry_in {
+            let cf = self.get(CF);
+            let adjusted = self.bin(op, first, cf);
+            self.trunc(adjusted, w)
+        } else {
+            first
+        };
         self.common_flags(result, w);
         if matches!(op, Add | Sub) {
             if !matches!(m, M::Inc | M::Dec) {
                 let carry = if matches!(op, Add) {
-                    self.bin(Lt, result, a)
+                    self.bin(Lt, first, a)
                 } else {
                     self.bin(Lt, a, b)
+                };
+                let carry = if carry_in {
+                    let second = if op == Add {
+                        self.bin(Lt, result, first)
+                    } else {
+                        self.bin(Lt, first, result)
+                    };
+                    self.bin(Or, carry, second)
+                } else {
+                    carry
                 };
                 self.set(CF, carry);
             }
@@ -352,6 +370,8 @@ impl Builder {
                 self.write(i, v)?;
             }
             M::Add
+            | M::Adc
+            | M::Sbb
             | M::Sub
             | M::And
             | M::Or
@@ -369,6 +389,9 @@ impl Builder {
             M::Imul if i.op_count() >= 2 => {
                 let a = self.read(i, i.op_count() - 2)?;
                 let b = self.read(i, i.op_count() - 1)?;
+                let overflow = self.node(Op::SignedMulOverflow(a, b, Self::width(i, 0)?));
+                self.set(CF, overflow);
+                self.set(OF, overflow);
                 let result = self.bin(Mul, a, b);
                 self.write(i, result)?;
             }
@@ -447,6 +470,11 @@ pub(super) fn lower(code: &[&Instruction]) -> Result<Vec<Block>> {
             raw.ip
         );
         let b = builder.get_or_insert_with(|| Builder::new(raw.ip));
+        ensure!(
+            b.b.exit == Exit::Jump(raw.ip),
+            "Non-contiguous instruction at {:x}",
+            raw.ip
+        );
         b.ip = raw.ip;
         let exit = b
             .instruction(&i)

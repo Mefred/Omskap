@@ -134,8 +134,14 @@ impl Desk {
                                 .functions
                                 .get(&addr)
                                 .context("Select a function")?;
-                            let g = omskap_core::ssa::Graph::lift(f)?;
-                            let summary = format!("{} SSA blocks", g.blocks.len());
+                            let mut g = omskap_core::ssa::Graph::lift(f)?;
+                            let removed = if project.config.optimize {
+                                g.simplify()
+                            } else {
+                                0
+                            };
+                            let summary =
+                                format!("{} SSA blocks • {removed} values removed", g.blocks.len());
                             let _ = tx.send(Event::Detail(addr, g.listing()));
                             return Ok((project, summary));
                         }

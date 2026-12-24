@@ -38,7 +38,10 @@ fn main() -> Result<()> {
         )?;
         if cmd == "ssa" {
             let f = p.data.functions.get(&address).context("Unknown function")?;
-            let g = ssa::Graph::lift(f)?;
+            let mut g = ssa::Graph::lift(f)?;
+            if p.config.optimize {
+                g.simplify();
+            }
             print!("{}", g.listing());
             println!("Call sites: {:x?}", g.call_targets());
             return Ok(());

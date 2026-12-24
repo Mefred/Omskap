@@ -14,3 +14,12 @@ unsigned transform(unsigned *data, unsigned count, unsigned bias){
     }
     return sum;
 }
+
+unsigned long wide(unsigned long a, unsigned long b, unsigned long c,
+                   unsigned long d, unsigned long e, unsigned long f) {
+    __uint128_t x = ((__uint128_t)a << 64) | b;
+    __uint128_t y = ((__uint128_t)c << 64) | d;
+    long product;
+    unsigned overflow = __builtin_mul_overflow((long)e, (long)f, &product);
+    return ((x + y) >> 64) ^ ((x - y) >> 64) ^ (unsigned long)product ^ overflow;
+}

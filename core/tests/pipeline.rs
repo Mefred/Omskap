@@ -711,6 +711,7 @@ fn ssa_static_exports_execute_calls_frames_and_indexed_updates() -> Result<()> {
     for level in ["-O0", "-O2"] {
         for (name, input, expected) in [
             ("accumulate", "10 5 9", "4289532302"),
+            ("wide", "10 1 3 2 5 6", "21"),
             ("transform", "@ 4 1 : 3 2 9 8", "45 2 10 5 28"),
         ] {
             let (_dir, mut p) = loops(name, level)?;
@@ -750,5 +751,29 @@ fn failed_probe_keeps_previous_ssa_artifact_and_records_failure() -> Result<()> 
             .contains("beyond test buffer")
     );
     assert_eq!(before, fs::read(path)?);
+    Ok(())
+}
+
+#[test]
+fn ssa_simplification_preserves_memory_accesses_and_reaches_a_fixed_point() -> Result<()> {
+    use omskap_core::ssa::{Graph, Op};
+    let (_dir, p) = loops("transform", "-O0")?;
+    let mut g = Graph::lift(&p.data.functions[&p.config.entry])?;
+    let effects = |g: &Graph| {
+        g.blocks
+            .values()
+            .flat_map(|b| &b.values)
+            .filter_map(|v| match v.op {
+                Op::Load { bytes, .. } => Some((v.ip, bytes, false)),
+                Op::Store { bytes, .. } => Some((v.ip, bytes, true)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = effects(&g);
+    assert!(!before.is_empty());
+    assert!(g.simplify() > 0);
+    assert_eq!(before, effects(&g));
+    assert_eq!(g.simplify(), 0);
     Ok(())
 }

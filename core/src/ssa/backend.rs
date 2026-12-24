@@ -29,6 +29,7 @@ fn expression(op: Op) -> String {
             format!("v{a} {symbol} v{b}")
         }
         Op::Select(c, t, f) => format!("v{c} ? v{t} : v{f}"),
+        Op::SignedMulOverflow(a, b, w) => format!("mul_overflow(v{a},v{b},{w})"),
         Op::SignExtend(a, w) => format!("sext(v{a},{w})"),
         Op::Load { address, bytes, .. } => format!("load(v{address},{bytes})"),
         Op::Store {
@@ -109,7 +110,10 @@ pub fn source(p: &Project, root: u64) -> Result<String> {
                 i.ip
             );
         }
-        let g = Graph::lift(f)?;
+        let mut g = Graph::lift(f)?;
+        if p.config.optimize {
+            g.simplify();
+        }
         todo.extend(f.calls.iter().copied());
         todo.extend(g.call_targets().values().copied());
         for b in g.blocks.values() {

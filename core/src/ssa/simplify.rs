@@ -1,0 +1,106 @@
+//! Local value numbering, constant folding and liveness. Do not assume a
+//! particular predecessor. Indirect transfers can enter any emitted block.
+use super::*;
+use std::collections::HashMap;
+
+impl Op {
+    fn operands(&mut self, mut visit: impl FnMut(&mut Id)) {
+        match self {
+            Self::Param(_) | Self::Const(_) => (),
+            Self::SignExtend(a, _) => visit(a),
+            Self::Bin(_, a, b)
+            | Self::SignedMulOverflow(a, b, _)
+            | Self::Load {
+                memory: a,
+                address: b,
+                ..
+            } => {
+                visit(a);
+                visit(b);
+            }
+            Self::Select(a, b, c)
+            | Self::Store {
+                memory: a,
+                address: b,
+                value: c,
+                ..
+            } => {
+                visit(a);
+                visit(b);
+                visit(c);
+            }
+        }
+    }
+    fn memory_access(self) -> bool {
+        matches!(self, Self::Load { .. } | Self::Store { .. })
+    }
+}
+
+impl Block {
+    fn roots(&mut self, mut visit: impl FnMut(&mut Id)) {
+        self.outputs.values_mut().for_each(&mut visit);
+        match &mut self.exit {
+            Exit::Jump(_) => (),
+            Exit::Branch { condition: id, .. }
+            | Exit::Call { target: id, .. }
+            | Exit::Return(id)
+            | Exit::Indirect(id) => visit(id),
+        }
+    }
+
+    fn simplify(&mut self) {
+        let mut numbers = HashMap::new();
+        let mut mapping = Vec::new();
+        let mut constants = Vec::new();
+        let unknown = BTreeMap::new();
+        for mut value in std::mem::take(&mut self.values) {
+            value.op.operands(|id| *id = mapping[*id]);
+            let constant = value.op.eval(&unknown, &constants);
+            if let Some(k) = constant {
+                value.op = Op::Const(k);
+            }
+            let index = self.values.len();
+            let canonical = if value.op.memory_access() {
+                index
+            } else {
+                *numbers.entry(value.op).or_insert(index)
+            };
+            mapping.push(canonical);
+            if canonical == index {
+                constants.push(constant);
+                self.values.push(value);
+            }
+        }
+        self.roots(|id| *id = mapping[*id]);
+        let mut live = vec![false; self.values.len()];
+        self.roots(|id| live[*id] = true);
+        for (i, v) in self.values.iter_mut().enumerate().rev() {
+            // Even unused reads may fault. Keep all effects in original order.
+            live[i] |= v.op.memory_access();
+            if live[i] {
+                v.op.operands(|id| live[*id] = true);
+            }
+        }
+        for (index, mut value) in std::mem::take(&mut self.values).into_iter().enumerate() {
+            if live[index] {
+                mapping[index] = self.values.len();
+                value.op.operands(|id| *id = mapping[*id]);
+                self.values.push(value);
+            }
+        }
+        self.roots(|id| *id = mapping[*id]);
+    }
+}
+
+impl Graph {
+    pub fn simplify(&mut self) -> usize {
+        self.blocks
+            .values_mut()
+            .map(|b| {
+                let before = b.values.len();
+                b.simplify();
+                before - b.values.len()
+            })
+            .sum()
+    }
+}

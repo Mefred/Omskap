@@ -31,6 +31,12 @@ static U sext(U x,unsigned w) {
     U sign=UINT64_C(1)<<(w-1);
     return (x^sign)-sign;
 }
+static U mul_overflow(U a,U b,unsigned w) {
+    U mask=UINT64_MAX>>(64-w);
+    __int128 product=(__int128)(int64_t)sext(a&mask,w)*(int64_t)sext(b&mask,w);
+    __int128 bound=(__int128)1<<(w-1);
+    return product < -bound || product >= bound;
+}
 static U recovered(const U args[6]);
 
 static void run(U args[6],int show_words) {

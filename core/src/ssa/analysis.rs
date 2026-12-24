@@ -22,12 +22,18 @@ impl Binary {
     }
 }
 impl Op {
-    fn eval(self, params: &State, v: &[Option<u64>]) -> Option<u64> {
+    pub(super) fn eval(self, params: &State, v: &[Option<u64>]) -> Option<u64> {
         match self {
             Self::Param(s) => params.get(&s).copied(),
             Self::Const(n) => Some(n),
             Self::Bin(Binary::Xor | Binary::Sub, a, b) if a == b => Some(0),
             Self::Bin(op, a, b) => Some(op.eval(v[a]?, v[b]?)),
+            Self::SignedMulOverflow(a, b, w) => {
+                let signed = |v: u64| (((v << (64 - w)) as i64) >> (64 - w)) as i128;
+                let product = signed(v[a]?) * signed(v[b]?);
+                let bound = 1_i128 << (w - 1);
+                Some((!(-bound..bound).contains(&product)).into())
+            }
             Self::SignExtend(a, w) => Some((((v[a]? << (64 - w)) as i64) >> (64 - w)) as u64),
             Self::Select(c, t, f) => {
                 if v[c]? != 0 {
