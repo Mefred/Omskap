@@ -4,7 +4,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let cmd = args
         .next()
-        .context("new DIR FILE | scan DIR | list DIR | show/validate/ai DIR HEX")?;
+        .context("new DIR FILE | scan DIR | list DIR | show/cfg/validate/ai DIR HEX")?;
     let dir = args.next().context("Missing project directory")?.into();
     let mut p = if cmd == "new" {
         Project::create(
@@ -14,6 +14,23 @@ fn main() -> Result<()> {
     } else {
         Project::open(dir)?
     };
+    if cmd == "cfg" {
+        let address = u64::from_str_radix(
+            args.next()
+                .context("Expected hex address")?
+                .trim_start_matches("0x"),
+            16,
+        )?;
+        print!(
+            "{}",
+            p.data
+                .functions
+                .get(&address)
+                .context("Unknown function")?
+                .dot()
+        );
+        return Ok(());
+    }
     println!("{:?}", p.config);
     match cmd.as_str() {
         "new" | "scan" => p.discover(|_, _| true)?,

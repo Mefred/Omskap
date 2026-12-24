@@ -24,6 +24,7 @@ cc -nostdlib -static -s fixtures/tiny.S -o /tmp/tiny
 target/debug/omskap-core new /tmp/demo /tmp/tiny
 target/debug/omskap-core list /tmp/demo
 target/debug/omskap-core scan /tmp/demo
+target/debug/omskap-core cfg /tmp/demo 401013 > /tmp/branch.dot
 target/debug/omskap-core show /tmp/demo 401020
 target/debug/omskap-core validate /tmp/demo 401020
 target/debug/omskap /tmp/demo

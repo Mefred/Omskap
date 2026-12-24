@@ -104,3 +104,21 @@ fn spending_guard_precedes_request() -> Result<()> {
     assert!(p.data.drafts.is_empty());
     Ok(())
 }
+
+#[test]
+fn branch_blocks_are_independent_of_discovery_order() -> Result<()> {
+    let (_dir, mut p) = fixture(false);
+    p.discover(|_, _| true)?;
+    let mid = *p.data.functions[&p.config.entry].calls.first().unwrap();
+    let f = p.data.functions.get_mut(&mid).unwrap();
+    let graph = f.dot();
+    f.code.reverse();
+    assert_eq!(graph, f.dot());
+    let blocks = f.blocks();
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0].edges, &[blocks[2].start, blocks[1].start]);
+    assert!(blocks.iter().all(|b| b.instructions.len() == 2));
+    assert!(graph.contains("fallthrough"));
+    assert!(graph.contains("taken"));
+    Ok(())
+}

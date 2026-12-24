@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 pub mod ai;
+pub mod cfg;
 pub mod native;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
