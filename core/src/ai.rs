@@ -99,6 +99,67 @@ pub fn reconstruct(
     provider: &dyn Provider,
     update: &mut dyn FnMut(usize) -> bool,
 ) -> Result<()> {
+    reconstruct_one(p, address, provider, update, None).map(|_| ())
+}
+
+/// Visit each discovered callee once, in postorder. Reject oversized plans
+/// before any paid requests. Back edges cannot contribute future summaries.
+pub fn plan(p: &Project, root: u64, limit: usize) -> Result<Vec<u64>> {
+    ensure!((1..=32).contains(&limit), "Choose a limit between 1 and 32");
+    fn visit(
+        p: &Project,
+        ip: u64,
+        limit: usize,
+        seen: &mut BTreeSet<u64>,
+        order: &mut Vec<u64>,
+    ) -> Result<()> {
+        if !seen.insert(ip) {
+            return Ok(());
+        }
+        ensure!(seen.len() <= limit, "Call graph exceeds {limit} functions");
+        let f = p
+            .data
+            .functions
+            .get(&ip)
+            .with_context(|| format!("Missing function {ip:x}"))?;
+        for &callee in &f.calls {
+            visit(p, callee, limit, seen, order)?;
+        }
+        order.push(ip);
+        Ok(())
+    }
+    let mut order = Vec::new();
+    visit(p, root, limit, &mut BTreeSet::new(), &mut order)?;
+    Ok(order)
+}
+
+pub fn reconstruct_graph(
+    p: &mut Project,
+    root: u64,
+    limit: usize,
+    provider: &dyn Provider,
+    update: &mut dyn FnMut(u64, usize, usize, usize) -> bool,
+) -> Result<usize> {
+    let order = plan(p, root, limit)?;
+    let mut completed = BTreeMap::new();
+    let before = p.data.drafts.len();
+    for (i, &ip) in order.iter().enumerate() {
+        let mut progress = |bytes| update(ip, i + 1, order.len(), bytes);
+        ensure!(progress(0), "Canceled");
+        let index = reconstruct_one(p, ip, provider, &mut progress, Some(&completed))
+            .with_context(|| format!("Stopped at {ip:x} after {i} functions"))?;
+        completed.insert(ip, index);
+    }
+    Ok(p.data.drafts.len() - before)
+}
+
+fn reconstruct_one(
+    p: &mut Project,
+    address: u64,
+    provider: &dyn Provider,
+    update: &mut dyn FnMut(usize) -> bool,
+    completed: Option<&BTreeMap<u64, usize>>,
+) -> Result<usize> {
     let f = p.data.functions.get(&address).context("Select function")?;
     let c = &p.config;
     let neighbors: Vec<_> = p
@@ -108,18 +169,28 @@ pub fn reconstruct(
         .filter(|n| n.calls.contains(&address) || f.calls.contains(&n.address))
         .take(8)
         .map(|n| {
-            let summary = p
-                .data
-                .drafts
-                .iter()
-                .rev()
-                .find(|d| d.address == n.address)
-                .map(|d| d.summary.chars().take(300).collect::<String>());
+            let summary = match completed {
+                Some(done) => done
+                    .get(&n.address)
+                    .and_then(|&index| p.data.drafts.get(index)),
+                None => p.data.drafts.iter().rev().find(|d| d.address == n.address),
+            }
+            .map(|d| d.summary.chars().take(300).collect::<String>());
             json!({"address":n.address,"name":n.name.chars().take(128).collect::<String>(),
                 "caller":n.calls.contains(&address),"summary":summary})
         })
         .collect();
+    let ssa = if f.code.len() <= 128 {
+        ssa::Graph::lift(f).ok().map(|mut g| {
+            g.simplify();
+            g.listing().chars().take(6000).collect::<String>()
+        })
+    } else {
+        None
+    };
     let context = json!({
+        "ssa_excerpt":ssa,"ssa_slots":"0 memory, 1-16 RAX RCX RDX RBX RSP RBP RSI RDI R8-R15, 17-21 CF ZF SF OF PF",
+        "indirect_candidates":f.candidate_calls.iter().take(8).map(|(site,targets)|(*site,targets.iter().take(8).collect::<Vec<_>>())).collect::<Vec<_>>(),
         "platform":c.source,"address":address,"neighbors":neighbors,
         "instructions":f.code.iter().take(128).collect::<Vec<_>>(),
         "partial":f.incomplete||f.code.len()>128,"lift":program::Program::decode(p,address).ok().map(|graph|graph.preview(false))
@@ -136,8 +207,8 @@ pub fn reconstruct(
         req["reasoning"] = json!({"effort":c.effort});
     }
     let key = hash(&serde_json::to_vec(&req)?);
-    if p.data.drafts.iter().any(|d| d.key == key) {
-        return Ok(());
+    if let Some(index) = p.data.drafts.iter().position(|d| d.key == key) {
+        return Ok(index);
     }
     if let Some(price) = &c.pricing {
         ensure!(
@@ -173,5 +244,6 @@ pub fn reconstruct(
         usage,
         key,
     });
-    p.save_history()
+    p.save_history()?;
+    Ok(p.data.drafts.len() - 1)
 }

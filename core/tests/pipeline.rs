@@ -807,3 +807,63 @@ fn standalone_table_dispatch_compares_and_runs_all_slots() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn graph_reconstruction_resumes_in_dependency_order_and_reuses_context() -> Result<()> {
+    use std::cell::RefCell;
+    #[derive(Default)]
+    struct Recorder(RefCell<Vec<Value>>);
+    impl ai::Provider for Recorder {
+        fn generate(
+            &self,
+            req: &Value,
+            _: &mut dyn FnMut(usize) -> bool,
+        ) -> Result<(String, Value)> {
+            let context: Value = serde_json::from_str(req["input"].as_str().unwrap())?;
+            let summary = format!("draft {}", context["address"]);
+            self.0.borrow_mut().push(context);
+            Ok((
+                json!({"summary":summary,"source":"review"}).to_string(),
+                json!({"total_tokens":8}),
+            ))
+        }
+    }
+    let (_dir, mut p) = loops("accumulate", "-O2")?;
+    let root = p.config.entry;
+    let helper = *p.data.functions[&root].calls.first().unwrap();
+    let provider = Recorder::default();
+    assert_eq!(ai::plan(&p, root, 2)?, vec![helper, root]);
+    assert!(ai::reconstruct_graph(&mut p, root, 1, &provider, &mut |_, _, _, _| true).is_err());
+    assert!(provider.0.borrow().is_empty());
+    assert!(ai::reconstruct_graph(&mut p, root, 2, &provider, &mut |_, i, _, _| i < 2).is_err());
+    let mut p = Project::open(p.dir)?;
+    assert_eq!(p.data.drafts.len(), 1);
+    assert_eq!(
+        ai::reconstruct_graph(&mut p, root, 2, &provider, &mut |_, _, _, _| true)?,
+        1
+    );
+    assert_eq!(
+        ai::reconstruct_graph(&mut p, root, 2, &provider, &mut |_, _, _, _| true)?,
+        0
+    );
+    let requests = provider.0.borrow();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1]["neighbors"][0]["summary"],
+        format!("draft {helper}")
+    );
+    assert!(
+        requests[1]["ssa_excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("Branch")
+    );
+    p.data
+        .functions
+        .get_mut(&helper)
+        .unwrap()
+        .calls
+        .insert(root);
+    assert_eq!(ai::plan(&p, root, 2)?, vec![helper, root]);
+    Ok(())
+}

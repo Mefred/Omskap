@@ -219,6 +219,34 @@ impl Desk {
                                 ])?;
                                 p.save()?;
                             }
+                            "AI graph" => {
+                                let order = ai::plan(p, addr, 32)?;
+                                let prompt = format!(
+                                    "Send focused context for up to {} functions to OpenAI ({})? Enter the maximum number of requests to allow. API charges may apply.",
+                                    order.len(),
+                                    p.config.model
+                                );
+                                let limit = dialog(&["--entry", "--text", &prompt])?.parse()?;
+                                let result = ai::reconstruct_graph(
+                                    p,
+                                    addr,
+                                    limit,
+                                    &ai::OpenAi,
+                                    &mut |ip, i, total, bytes| {
+                                        let _ = tx.send(Event::Progress(format!(
+                                            "Draft {i}/{total} • {ip:x} • {bytes} bytes"
+                                        )));
+                                        control.load(Relaxed) != 2
+                                    },
+                                );
+                                msg = match result {
+                                    Ok(count) => format!(
+                                        "{} functions • {count} new review drafts",
+                                        order.len()
+                                    ),
+                                    Err(e) => format!("{e:#}"),
+                                };
+                            }
                             "Reconstruct" => {
                                 ai::reconstruct(p, addr, &ai::OpenAi, &mut |n| {
                                     let _ =
@@ -710,6 +738,7 @@ impl Render for Desk {
                     .child(button("Model", cx))
                     .child(format!("{} / {}", c.model, c.effort))
                     .child(button("Reconstruct", cx))
+                    .child(button("AI graph", cx))
                     .child(button("Optimize", cx))
                     .child(if c.optimize { "-O3" } else { "-O0" })
                     .child(if process {

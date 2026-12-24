@@ -3,7 +3,7 @@ use omskap_core::*;
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().context(
-        "new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | trace/ssa-export/ssa-c DIR HEX [ARGS : WORDS] | show/ssa/cfg/source/validate/export/ai DIR HEX",
+        "ai-plan/ai-graph DIR HEX LIMIT | new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | trace/ssa-export/ssa-c DIR HEX [ARGS : WORDS] | show/ssa/cfg/source/validate/export/ai DIR HEX",
     )?;
     let dir = args.next().context("Missing project directory")?.into();
     let mut p = if cmd == "new" {
@@ -14,6 +14,36 @@ fn main() -> Result<()> {
     } else {
         Project::open(dir)?
     };
+    if matches!(cmd.as_str(), "ai-plan" | "ai-graph") {
+        let root = u64::from_str_radix(
+            args.next()
+                .context("Expected hex address")?
+                .trim_start_matches("0x"),
+            16,
+        )?;
+        let limit = args
+            .next()
+            .context("Expected maximum function count")?
+            .parse()?;
+        if cmd == "ai-plan" {
+            println!("{:x?}", ai::plan(&p, root, limit)?);
+        } else {
+            let count = ai::reconstruct_graph(
+                &mut p,
+                root,
+                limit,
+                &ai::OpenAi,
+                &mut |ip, i, total, bytes| {
+                    if bytes == 0 {
+                        eprintln!("[{i}/{total}] {ip:x}");
+                    }
+                    true
+                },
+            )?;
+            println!("{count} new review drafts");
+        }
+        return Ok(());
+    }
     if matches!(cmd.as_str(), "trace" | "ssa-export" | "ssa-c") {
         let address = u64::from_str_radix(
             args.next()
