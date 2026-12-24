@@ -13,7 +13,58 @@ cargo build --locked --workspace
 cargo run --locked -p omskap
 ```
 
-**New project** opens a Zenity file picker. Select an executable, then name a **new directory** in an existing parent. Discovery starts automatically. Open restores the whole directory. Discover resumes a checkpoint. Search filters names, hexadecimal addresses or discovery sources such as `unwind` and `direct call`. Click a caller or callee to navigate. Target toggles generic and Intel profiles. Optimize switches between -O0 and -O3. When enabled, Omskap combines adjacent arithmetic into a wrapping multiply and add, preserving XOR boundaries. The pseudocode pane previews changed steps before validation. Validate builds, compares and times the selected supported function.
+**New project** opens a Zenity file picker. Select an executable, then name a **new directory** in an existing parent. Discovery starts automatically. Open restores the whole directory. Discover resumes a checkpoint. Search filters names, hexadecimal addresses or discovery sources such as `unwind` and `direct call`. Click a caller or callee to navigate. Target cycles through Intel, generic and host profiles. Optimize switches between -O0 and -O3. When enabled, Omskap combines adjacent arithmetic into a wrapping multiply and add, preserving XOR boundaries. The pseudocode pane previews changed steps before validation. Validate builds, compares and times the selected supported function.
+
+### Recompile a recursive sort
+
+Install Python 3 with venv and GNU coreutils for tracing and SSA validation. The generated runner needs neither Python nor the original file. Use a new project directory for each import.
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-trace.txt
+export OMSKAP_PYTHON="$PWD/.venv/bin/python"
+gcc -O2 -fno-tree-vectorize -nostdlib -static -s -Wl,-e,sort_words fixtures/loops.c -o /tmp/sort-words
+entry=$(readelf -h /tmp/sort-words | awk '/Entry point/{print $4}')
+tool=target/debug/omskap-core
+"$tool" new /tmp/sort-project /tmp/sort-words
+"$tool" ssa /tmp/sort-project "$entry"
+"$tool" trace /tmp/sort-project "$entry" @ 10 : 9 0 8 2 3 1 8 7 4 5
+"$tool" scan /tmp/sort-project
+"$tool" ssa-c /tmp/sort-project "$entry" > /tmp/sort.c
+"$tool" ssa-export /tmp/sort-project "$entry" @ 10 : 9 0 8 2 3 1 8 7 4 5
+/tmp/sort-project/ssa-*-hybrid-O3 @ 10 : 9 0 8 2 3 1 8 7 4 5
+# 5 0 1 2 3 4 5 7 8 8 9
+target/debug/omskap /tmp/sort-project
+```
+
+Select **SSA** to inspect block arguments, values and exits. **Trace** and **SSA export** accept the arguments shown above. Supply up to six unsigned SysV integer arguments in decimal or hex. Each `@` points to the same 256-byte buffer. After `:`, supply up to 64 little-endian u32 words. Missing arguments and words default to zero. A runner prints RAX followed by the supplied words after execution. Run **Discover** after a trace to merge observed calls. The basic **Buildable only** filter, pseudocode, **Validate** and **Export** cover the older restricted backend independently of SSA eligibility.
+
+### SSA and execution boundaries
+
+- **Lifting** uses iced-x86 for decoding and emits bit-vector operations with local IDs, instruction provenance and explicit memory effects. Edges pass a sparse state tuple, with slot 0 for memory, 1–16 for general registers in x86 encoding order and 17–21 for CF, ZF, SF, OF and PF. Slots 22–23 hold symbolic FS and GS bases, 24–55 hold pairs of 64-bit XMM lanes, and 56 holds DF. Blocks split at calls. Loop backedges and joins pass updated values in parallel. The optimized path folds constants, shares pure expressions and drops unused values while preserving ordered reads and writes.
+- **Integer coverage** includes GPR aliases, MOV, MOVZX, MOVSX, MOVSXD, LEA, ADD, ADC, SUB, SBB, INC, DEC, NEG, AND, OR, XOR, NOT, TEST, CMP, MUL, IMUL, DIV, IDIV, SHL, SHR, SAR, CWD, CDQ, CQO, CDQE, register BT/BTC/BTR/BTS, BSF, BSR, CMOVcc, SETcc, Jcc, JMP, near CALL, plain RET, 64-bit PUSH, register POP, LEAVE, NOP and ENDBR64. Only selected operand forms are supported. Do not rely on architecturally undefined flags. Division checks zero divisors and quotient overflow. FS and GS references can lift but require a thread environment for export. No floating-point arithmetic or atomic semantics.
+- **Data movement** includes CLD, STD, directional MOVSB/W/D/Q with 64-bit addresses and optional REP, with a separate 50,000-element runner budget. Legacy XMM support includes MOVD/Q, MOVDQA/U, MOVAPS/UPS/APD/UPD, bitwise AND/OR/XOR, PADDQ, PSUBQ, PUNPCKLQDQ/HQDQ and SHUFPD. Aligned memory forms check alignment. No AVX or general vectorization.
+- **Discovery** propagates constants through a worklist and joins agreeing predecessor values. A second block-local analysis considers small masks, conditional alternatives and read-only tables with at most 64 values per set. Candidates can be spurious. A trace records concrete visited addresses and call targets in SQLite. Neither approach proves all dynamic targets were found.
+- **Tracing** runs a Python Unicorn helper on a verified copy of an x86-64 ELF. Load segments are read-only, limited to 64 MiB. Each case gets a fresh 64 KiB stack and buffer, a return sentinel and a 50,000-instruction limit. No dynamic loader, imports, system calls or OS emulation. Only use trusted projects and fixtures in a controlled environment.
+- **Static export** translates the reachable SSA blocks to C with a bounded dispatcher and uses GCC-compatible cc with static linking. Limits are 128 functions, 4,096 input instructions, 1 MiB of ELF .rodata and 50,000 dispatched blocks per run. Unsupported instructions and missing direct successors stop generation. Unknown transfers and unmapped accesses fail at runtime. This produces a function runner with an argument adapter. General process startup, relocation processing and external library linking remain open.
+- **Differential validation** checks RAX and all 256 buffer bytes against Unicorn on the seed and 96 generated cases before publishing. Buffer mode keeps argument values including lengths fixed and varies the words. Scalar mode varies registers. Use bounded workloads. Passing cases give evidence for tested inputs only. Registers other than RAX, external side effects and resource usage are outside this comparison.
+- **Profiles** can be selected with `omskap-core profile DIR meteor`, `generic` or `host`, or by cycling **Target**. The host option passes `-march=native`. These executables may fail on a different CPU. The default Meteor Lake setting uses a scheduling approximation. GPU and graphics fields remain descriptive.
+
+### Measure lift coverage
+
+Choose **Coverage** or run `target/debug/omskap-core coverage DIR`. The report counts candidates that lift, how many of these have incomplete discovery, and the first unsupported operation for each failed lift. It also counts values removed by a trial simplification. Pause, resume and cancel work between functions in GPUI.
+
+![GPUI showing SSA coverage and the first blockers for ls](docs/coverage.png)
+
+Local Linux samples with default discovery limits gave the following results. Hash prefixes identify the input builds. The counts can change with compiler, binary version and discovery settings.
+
+| Program | SHA-256 prefix | Candidates | Lifted | Partial among lifted |
+| --- | --- | ---: | ---: | ---: |
+| ls | 833d6f9cf3ed | 436 | 414 | 282 |
+| cat | 8a5c20c3400a | 169 | 168 | 125 |
+| sort | 4bf4f14424fa | 376 | 354 | 236 |
+
+These counts describe the instructions reached by discovery. Even a complete lift can depend on unavailable imports, TLS, process startup or other runtime state. None of these three utilities was rebuilt as a whole program.
 
 ### Reproduce the vertical slice
 
@@ -90,8 +141,8 @@ The CLI cfg command writes Graphviz DOT to standard output. Render the example w
 ## How it works
 
 - **src/main.rs** owns the GPUI workbench. A worker thread handles dialogs, persistence, discovery, inference and compilation. A channel posts events to the UI. One operation runs at a time. Pause and cancel are cooperative at function boundaries. The function list refreshes after completion or cancellation.
-- **core/src/lib.rs** uses object for executable text sections and symbols, then iced-x86 for recursive traversal. Breadth-first queues deduplicate addresses, starting from entry, defined text symbols, ELF .eh_frame records (via gimli) and PE .pdata runtime function records. Direct near calls enqueue new functions. Conditional jumps explore both paths. Machine IR records instruction addresses, original bytes, opcode IDs, formatted assembly and intraprocedural successors. Calls are separate function edges. Partial indicates a decoding or traversal limit, indirect transfer or unsupported flow such as syscall. Decoded does not guarantee correct boundaries. Tail jumps can merge functions and thunks can count as functions.
-- **Project storage** consists of a portable input.bin copy, project.toml and an analysis.json snapshot keyed by virtual address. SHA-256 is checked on open and before analysis. Individual files are atomically replaced. Discovery checkpoints every 128 new functions and on normal stop. Resume reconstructs queues from existing edges. A crash can lose the latest batch. Use one writer. Large projects incur full snapshot rewrites. Edit TOML with the app closed. max_functions and max_instructions default to 4096 and 2048. Raising the latter requires a new project to revisit truncated bodies.
+- **core/src/lib.rs** uses object for executable text sections and symbols, then iced-x86 for recursive traversal. Breadth-first queues deduplicate addresses, starting from entry, defined text symbols, ELF .eh_frame records (via gimli) and PE .pdata runtime function records. Direct near calls enqueue new functions. Conditional jumps explore both paths. Machine IR records instruction addresses, original bytes, opcode IDs, formatted assembly and intraprocedural successors. Calls are separate function edges. Partial indicates a decoding or traversal limit, indirect transfer or unsupported flow such as syscall. Decoded does not guarantee correct boundaries. Branches to separate entry, symbol or unwind starts become cross-function dependencies. Other tail jumps can merge functions and thunks can count as functions.
+- **Project storage** uses input.bin, project.toml and analysis.sqlite3. SHA-256 binds the input to the project. Opening a legacy project imports analysis.json once and retains the original. SQLite stores one row per function, indexed call edges, trace records and a serialized history of reports and drafts. Discovery checkpoints dirty rows every 128 changed functions and at normal stop. A crash may lose the current batch. The default limits are 4,096 functions and 2,048 instructions per function. Raising max_instructions and scanning again revisits marked truncations. A revision check rejects stale saves and artifact publication. Use one writer and edit TOML with the app closed. Configuration, executable renames and database commits do not share a crash-atomic transaction. Open still loads all function bodies into memory.
 - **core/src/leaf.rs** lifts exact encodings to a small unsigned arithmetic IR. The initial instruction can be mov eax,edi (89 f8), imul eax,edi,imm8 (6b c7), or lea eax,[rdi + disp8] (8d 47) with optional scaled RDI index (8d 44 plus SIB with both registers RDI), followed by zero or more imul eax,eax,imm8 (6b c0), add/sub/xor eax,imm8 (83 c0/e8/f0), then ret (c3), at most 64 instructions total. Linux SysV uint32_t input and return only. The same deterministic lift produces pseudocode and C. The generic profile uses -mtune=generic. The Meteor Lake profile approximates hybrid CPU scheduling with -mtune=alderlake. Xe-LPG and Vulkan are metadata.
 - **core/src/scalar.rs** handles additional straight-line compiler output using immutable 32-bit values. Only EDI is defined at entry. Supported forms include register moves, constants, LEA arithmetic, wrapping add/subtract/multiply, logical shifts by constants, bitwise operations, negation, unsigned CMP with conditional moves and sign selection after NEG. Outside the four-word mode, memory accesses, undefined register reads and callee-saved register writes fail preflight. Direct input comparisons add the threshold and both neighbors to the validation cases.
 - **core/src/program.rs** reconstructs a pure u32 function from contiguous code. An optional test edi,edi or cmp edi,imm8/imm32 followed by a short or near forward comparison branch splits two disjoint return paths. Equality, unsigned and signed ordering are supported. Up to 64 skipped alignment bytes between the first return and branch target are replaced with traps in the validation harness. Program rebuild still requires contiguous coverage. Each path is an arithmetic leaf, a constant return (xor eax,eax or mov eax,imm32) or a direct relative call forwarding the input, immediately followed by ret. At most 32 functions may occupy a span of 1 MiB. Recursion, overlaps, unknown callees and mismatched edges fail preflight. The source command emits compilable C for this subset.
@@ -101,7 +152,9 @@ The CLI cfg command writes Graphviz DOT to standard output. Render the example w
 
 Set OPENAI_API_KEY securely in the launching process. Use Model to set the model and reasoning effort (blank omits reasoning). Reconstruct or `target/debug/omskap-core ai /tmp/demo 401020` explicitly sends a request to the official Responses API. Allow HTTPS to api.openai.com. Only use inputs you have permission to share.
 
-**core/src/ai.rs** sends up to 128 instructions including their bytes, platform, available lift, and up to eight adjacent function names, addresses and short prior summaries. curl reads the authorization header from stdin. Streaming updates the byte count. Cancellation is checked on incoming lines with a 120-second request timeout. Completed structured drafts and usage are cached by request hash in analysis.json. The UI shows the latest draft. No generated text is executed or accepted.
+**core/src/ai.rs** sends up to 128 instructions including their bytes, platform, available lift, and up to eight adjacent function names, addresses and short prior summaries. curl reads the authorization header from stdin. Streaming updates the byte count. Cancellation is checked on incoming lines with a 120-second request timeout. Completed structured drafts and usage are cached by request hash in SQLite. Small functions may also include up to 6,000 characters of simplified SSA and a bounded indirect target list. The UI shows the latest draft. No generated text is executed or accepted.
+
+Preview dependency order offline with `omskap-core ai-plan DIR HEX LIMIT`. **AI graph** or `omskap-core ai-graph DIR HEX LIMIT` requests drafts in callee-first order, using earlier summaries and checkpointing each result. The limit must be 1–32 functions. Oversized plans and missing dependencies stop before any requests. Cycles visit each function once. Repeat after cancellation to reuse identical cached requests. No trace buffers are included.
 
 Set output_tokens in project.toml. To enable estimated spending checks, append a pricing table and substitute current rates for these illustrative values.
 
@@ -122,6 +175,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --locked
 cargo test --workspace --locked
+# With the virtual environment above
+OMSKAP_PYTHON="$PWD/.venv/bin/python" cargo test --workspace --locked -- --ignored
 ```
 
 See [implementation checklist](CHECKLIST.md). The fixture and implementation are distributed under the repository's Apache 2.0 license.
