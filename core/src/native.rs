@@ -1,6 +1,6 @@
 // Only emit constants and operators selected by the byte-level recognizer.
 use super::*;
-use crate::leaf::Leaf;
+use crate::{leaf::Leaf, program::Program};
 use std::process::Command;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -56,53 +56,31 @@ fn compile(p: &mut Project, address: u64, standalone: bool) -> Result<String> {
         p.config.format == "Elf" && p.config.target == "Linux x86-64",
         "Linux ELF only"
     );
-    let f = p.data.functions.get(&address).context("Unknown address")?;
-    let original = Leaf::decode(f)?;
-    let candidate = if p.config.optimize {
-        original.folded()
-    } else {
-        Leaf(original.0.clone())
-    };
-    let body = candidate.emit();
-    let steps = format!("{} → {} steps", original.0.len(), candidate.0.len());
-    let input = p.input()?;
-    let file = object::File::parse(&*input)?;
-    let bytes: Vec<_> = f
-        .code
-        .iter()
-        .flat_map(|i| i.bytes.iter().copied())
-        .collect();
-    ensure!(
-        file.sections()
-            .any(|s| s.kind() == object::SectionKind::Text
-                && s.data_range(address, bytes.len() as u64).ok().flatten() == Some(&bytes)),
-        "IR differs from input"
+    let program = Program::decode(p, address)?;
+    let steps = format!(
+        "{} functions | {} → {} steps",
+        program.count(),
+        program.steps(false),
+        program.steps(p.config.optimize)
     );
+    let reference = program.reference(&p.input()?)?;
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
-    let raw = bytes
-        .iter()
-        .map(u8::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
-    fs::write(
-        dir.join("leaf.c"),
-        format!("#include <stdint.h>\nuint32_t recovered(uint32_t x){{{body}}}"),
-    )?;
+    fs::write(dir.join("reference.s"), reference)?;
+    fs::write(dir.join("leaf.c"), program.source(p.config.optimize))?;
     fs::write(
         dir.join("check.c"),
-        format!(
-            r#"#include <stdint.h>
+        r#"#include <stdint.h>
 #include <stdio.h>
 #include <time.h>
 extern uint32_t recovered(uint32_t), original(uint32_t);
-__asm__(".text\n.global original\noriginal:\n.byte {raw}\n");
-int main(void){{
+
+int main(void){
  uint32_t x=0;
- for(unsigned i=0;i<65536;i++){{
+ for(unsigned i=0;i<65536;i++){
  if(original(x)!=recovered(x)) return 1;
  x=i==0?UINT32_MAX:i==1?0x80000000:x*1664525u+1013904223u;
- }}
+ }
  volatile uint32_t sum=0;
  clock_t a=clock();
  for(unsigned i=0;i<1000000;i++)sum+=original(i);
@@ -110,14 +88,13 @@ int main(void){{
  for(unsigned i=0;i<1000000;i++)sum+=recovered(i);
  clock_t c=clock();
  printf("original %.2f ms / rebuilt %.2f ms",1000.0*(b-a)/CLOCKS_PER_SEC,1000.0*(c-b)/CLOCKS_PER_SEC);
-}}"#
-        ),
+}"#,
     )?;
     let level = if p.config.optimize { "-O3" } else { "-O0" };
     let (tune, profile) = tuning(&p.config.cpu)?;
     for args in [
         vec![level, tune, "-c", "leaf.c", "-o", "leaf.o"],
-        vec!["-O2", "check.c", "leaf.o", "-o", "check"],
+        vec!["-O2", "check.c", "reference.s", "leaf.o", "-o", "check"],
     ] {
         let out = Command::new("cc").args(args).current_dir(dir).output()?;
         ensure!(
@@ -127,7 +104,12 @@ int main(void){{
         );
     }
     let out = Command::new(dir.join("check")).output()?;
-    let stem = format!("leaf-{address:x}-{profile}{level}");
+    let kind = if program.count() == 1 {
+        "leaf"
+    } else {
+        "graph"
+    };
+    let stem = format!("{kind}-{address:x}-{profile}{level}");
     let mut artifact = None;
     let report = if out.status.success() {
         let name = if standalone {

@@ -200,3 +200,45 @@ impl Program {
         text
     }
 }
+
+impl Program {
+    /// Keep relative transfers identical to the input. No omitted instructions
+    /// or data from between functions are copied into the reference.
+    pub(crate) fn reference(&self, input: &[u8]) -> Result<String> {
+        use object::{Object, ObjectSection};
+        let file = object::File::parse(input)?;
+        ensure!(
+            file.format() == object::BinaryFormat::Elf
+                && file.architecture() == object::Architecture::X86_64,
+            "Expected x86-64 ELF"
+        );
+        let mut asm = String::from(".text\n.globl original\n");
+        let mut cursor = *self.units.keys().next().unwrap();
+        for (&ip, unit) in &self.units {
+            ensure!(
+                file.sections()
+                    .any(|s| s.kind() == object::SectionKind::Text
+                        && s.data_range(ip, unit.bytes.len() as u64).ok().flatten()
+                            == Some(unit.bytes.as_slice())),
+                "IR differs from input at {ip:x}"
+            );
+            if ip > cursor {
+                writeln!(asm, ".space {}, 0xcc", ip - cursor)?;
+            }
+            if ip == self.root {
+                asm.push_str("original:\n");
+            }
+            for bytes in unit.bytes.chunks(16) {
+                let list = bytes
+                    .iter()
+                    .map(u8::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                writeln!(asm, ".byte {list}")?;
+            }
+            cursor = ip + unit.bytes.len() as u64;
+        }
+        asm.push_str(".section .note.GNU-stack,\"\",@progbits\n");
+        Ok(asm)
+    }
+}

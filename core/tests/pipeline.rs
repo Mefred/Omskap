@@ -55,7 +55,7 @@ fn resume_branch_and_validate() -> Result<()> {
     let leaf = *p.data.functions[&mid].calls.first().unwrap();
     assert_eq!(p.data.functions.len(), 3);
     assert_eq!(p.data.functions[&mid].code[1].successors.len(), 2);
-    assert!(native::validate(&mut p, mid).is_err());
+    assert!(native::validate(&mut p, entry).is_err());
     assert!(native::validate(&mut p, leaf)?.contains("passed"));
     let mut p = Project::open(p.dir)?;
     assert_eq!(p.data.reports.len(), 1);
@@ -340,5 +340,49 @@ fn lift_guarded_call_and_reject_broken_closures() -> Result<()> {
     );
     p.data.functions.get_mut(&root).unwrap().calls.clear();
     assert!(Program::decode(&p, root).is_err());
+    Ok(())
+}
+
+#[test]
+fn export_forward_and_backward_call_graphs() -> Result<()> {
+    for (name, count, zero, mul, add) in [("tiny.S", 2, 0, 3, 7), ("backward.S", 3, 77, 1, 5)] {
+        let (_dir, mut p) = build_fixture(false, name);
+        p.discover(|_, _| true)?;
+        let entry = p.config.entry;
+        let root = if count == 2 {
+            *p.data.functions[&entry].calls.first().unwrap()
+        } else {
+            entry
+        };
+        let report = native::export(&mut p, root)?;
+        assert!(report.contains(&format!("{count} functions")));
+        let path = p
+            .dir
+            .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+        for x in [0u32, 1, 9, u32::MAX] {
+            let out = Command::new(&path).arg(x.to_string()).output()?;
+            assert!(out.status.success());
+            let expected = if x == 0 {
+                zero
+            } else {
+                x.wrapping_mul(mul).wrapping_add(add)
+            };
+            assert_eq!(String::from_utf8(out.stdout)?.trim(), expected.to_string());
+        }
+        let helper = if count == 2 {
+            *p.data.functions.keys().last().unwrap()
+        } else {
+            *p.data.functions.keys().next().unwrap()
+        };
+        p.data.functions.get_mut(&helper).unwrap().code[1].bytes[2] ^= 1;
+        let before = fs::read(&path)?;
+        assert!(
+            native::export(&mut p, root)
+                .unwrap_err()
+                .to_string()
+                .contains("IR differs")
+        );
+        assert_eq!(fs::read(&path)?, before);
+    }
     Ok(())
 }
