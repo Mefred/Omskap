@@ -69,11 +69,63 @@ impl Path {
     }
 }
 
+struct Guard {
+    threshold: u32,
+    operator: &'static str,
+    signed: bool,
+    delta: i32,
+}
+impl Guard {
+    fn parse(first: &Instruction, second: &Instruction) -> Option<Self> {
+        let threshold = match first.bytes.as_slice() {
+            [0x85, 0xff] => 0, // test edi,edi sets the same comparison flags as cmp edi,0
+            [0x83, 0xff, n] => *n as i8 as u32,
+            [0x81, 0xff, a, b, c, d] => u32::from_le_bytes([*a, *b, *c, *d]),
+            _ => return None,
+        };
+        let (condition, delta) = match second.bytes.as_slice() {
+            [op @ 0x70..=0x7f, n] => (op & 15, *n as i8 as i32),
+            [0x0f, op @ 0x80..=0x8f, a, b, c, d] => (op & 15, i32::from_le_bytes([*a, *b, *c, *d])),
+            _ => return None,
+        };
+        let operator = match condition {
+            2 | 12 => "<",
+            3 | 13 => ">=",
+            4 => "==",
+            5 => "!=",
+            6 | 14 => "<=",
+            7 | 15 => ">",
+            _ => return None,
+        };
+        Some(Self {
+            threshold,
+            operator,
+            signed: condition >= 12,
+            delta,
+        })
+    }
+
+    fn expression(&self) -> String {
+        // Bias both operands to preserve signed ordering without relying on
+        // implementation-defined conversions from uint32_t to int32_t.
+        if self.signed {
+            format!(
+                "(x ^ 0x80000000u) {} {}u",
+                self.operator,
+                self.threshold ^ 0x80000000
+            )
+        } else {
+            format!("x {} {}u", self.operator, self.threshold)
+        }
+    }
+}
+
 struct Unit {
     bytes: Vec<u8>,
+    gap: std::ops::Range<usize>,
     calls: BTreeSet<u64>,
     normal: Path,
-    zero: Option<Path>,
+    branch: Option<(Guard, Path)>,
 }
 impl Unit {
     fn decode(f: &Function) -> Result<Self> {
@@ -83,28 +135,14 @@ impl Unit {
         );
         let mut code: Vec<_> = f.code.iter().collect();
         code.sort_by_key(|i| i.ip);
-        let mut bytes = Vec::new();
-        for i in &code {
-            ensure!(
-                (1..=15).contains(&i.bytes.len())
-                    && f.address.checked_add(bytes.len() as u64) == Some(i.ip),
-                "Discontinuous code at {:x}",
-                i.ip
-            );
-            bytes.extend(&i.bytes);
-        }
         let mut calls = BTreeSet::new();
-        let (normal, zero) = if code[0].bytes == [0x85, 0xff] {
-            let (equal, delta) = match code[1].bytes.as_slice() {
-                [op @ (0x74 | 0x75), n] => (*op == 0x74, *n as i8 as i32),
-                [0x0f, op @ (0x84 | 0x85), a, b, c, d] => {
-                    (*op == 0x84, i32::from_le_bytes([*a, *b, *c, *d]))
-                }
-                _ => anyhow::bail!("Expected je or jne after test edi,edi"),
-            };
-            let next = code.get(2).context("Missing fallthrough")?.ip;
+        let (normal, branch, split) = if let Some(guard) = Guard::parse(code[0], code[1]) {
+            let next = code[1]
+                .ip
+                .checked_add(code[1].bytes.len() as u64)
+                .context("Invalid branch")?;
             let target = next
-                .checked_add_signed(delta.into())
+                .checked_add_signed(guard.delta.into())
                 .context("Branch address overflow")?;
             let split = code
                 .iter()
@@ -113,33 +151,59 @@ impl Unit {
             ensure!(split >= 4, "Expected two disjoint forward paths");
             let fall = Path::parse(&code[2..split], &mut calls)?;
             let taken = Path::parse(&code[split..], &mut calls)?;
-            if equal {
-                (fall, Some(taken))
-            } else {
-                (taken, Some(fall))
-            }
+            (fall, Some((guard, taken)), Some(split))
         } else {
-            (Path::parse(&code, &mut calls)?, None)
+            (Path::parse(&code, &mut calls)?, None, None)
         };
+        let mut bytes = Vec::new();
+        let mut gap = 0..0;
+        for (index, i) in code.iter().enumerate() {
+            let expected = f
+                .address
+                .checked_add(bytes.len() as u64)
+                .context("Address overflow")?;
+            if Some(index) == split && i.ip > expected {
+                // Only between a verified RET and the direct branch target.
+                // Never copy unknown padding into the executable reference.
+                let len = i.ip - expected;
+                ensure!(len <= 64, "Branch alignment exceeds 64 bytes");
+                gap = bytes.len()..bytes.len() + len as usize;
+                bytes.resize(gap.end, 0xcc);
+            }
+            ensure!(
+                (1..=15).contains(&i.bytes.len())
+                    && f.address.checked_add(bytes.len() as u64) == Some(i.ip),
+                "Discontinuous code at {:x}",
+                i.ip
+            );
+            bytes.extend(&i.bytes);
+        }
         ensure!(calls == f.calls, "Inconsistent call edges");
         Ok(Self {
             bytes,
+            gap,
             calls,
             normal,
-            zero,
+            branch,
         })
     }
     fn body(&self, optimize: bool) -> String {
         let mut body = String::new();
-        if let Some(path) = &self.zero {
+        if let Some((guard, path)) = &self.branch {
             writeln!(
                 body,
-                "if (x == 0u) {{\n{}\n}}",
+                "if ({}) {{\n{}\n}}",
+                guard.expression(),
                 indent(&path.emit(optimize))
             )
             .unwrap();
         }
         body + &self.normal.emit(optimize)
+    }
+    fn matches(&self, data: &[u8]) -> bool {
+        data.len() == self.bytes.len()
+            && data[..self.gap.start] == self.bytes[..self.gap.start]
+            && data[self.gap.end..] == self.bytes[self.gap.end..]
     }
 }
 
@@ -195,7 +259,11 @@ impl Program {
     pub fn boundary_inputs(&self) -> BTreeSet<u32> {
         let mut inputs = BTreeSet::new();
         for unit in self.units.values() {
-            for path in std::iter::once(&unit.normal).chain(&unit.zero) {
+            if let Some((guard, _)) = &unit.branch {
+                let n = guard.threshold;
+                inputs.extend([n.wrapping_sub(1), n, n.wrapping_add(1)]);
+            }
+            for path in std::iter::once(&unit.normal).chain(unit.branch.as_ref().map(|(_, p)| p)) {
                 if let Path::Scalar(s) = path {
                     for &n in &s.boundaries {
                         inputs.extend([n.wrapping_sub(1), n, n.wrapping_add(1)]);
@@ -213,7 +281,9 @@ impl Program {
             .values()
             .map(|u| {
                 u.normal.steps(optimize)
-                    + u.zero.as_ref().map_or(0, |path| 1 + path.steps(optimize))
+                    + u.branch
+                        .as_ref()
+                        .map_or(0, |(_, path)| 1 + path.steps(optimize))
             })
             .sum()
     }
@@ -243,7 +313,10 @@ impl Program {
     pub(crate) fn matches_text(&self, base: u64, text: &[u8]) -> bool {
         let mut pos = 0;
         for (&ip, unit) in &self.units {
-            if base.checked_add(pos as u64) != Some(ip) || !text[pos..].starts_with(&unit.bytes) {
+            if !unit.gap.is_empty()
+                || base.checked_add(pos as u64) != Some(ip)
+                || !text[pos..].starts_with(&unit.bytes)
+            {
                 return false;
             }
             pos += unit.bytes.len();
@@ -266,8 +339,10 @@ impl Program {
             ensure!(
                 file.sections()
                     .any(|s| s.kind() == object::SectionKind::Text
-                        && s.data_range(ip, unit.bytes.len() as u64).ok().flatten()
-                            == Some(unit.bytes.as_slice())),
+                        && s.data_range(ip, unit.bytes.len() as u64)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|bytes| unit.matches(bytes))),
                 "IR differs from input at {ip:x}"
             );
             if ip > cursor {

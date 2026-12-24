@@ -498,3 +498,47 @@ fn scalar_preflight_rejects_memory_undefined_registers_and_extra_bytes() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn compiler_thresholds_preserve_signed_and_unsigned_order() -> Result<()> {
+    for name in ["price", "signed_price"] {
+        let (_dir, mut p) = compiler_fixture(name)?;
+        let entry = p.config.entry;
+        let program = native::preflight(&p, entry)?;
+        let threshold = if name == "price" {
+            500u32
+        } else {
+            (-32i32) as u32
+        };
+        assert!(program.boundary_inputs().contains(&threshold));
+        native::export(&mut p, entry)?;
+        let path = p.dir.join(p.data.runs[0].artifact.as_ref().unwrap());
+        for x in [
+            0,
+            threshold - 1,
+            threshold,
+            threshold + 1,
+            1 << 31,
+            u32::MAX,
+        ] {
+            let low = if name == "price" {
+                x < 500
+            } else {
+                (x as i32) < -32
+            };
+            let expected = if low {
+                x.wrapping_mul(3).wrapping_add(7)
+            } else {
+                x.wrapping_mul(5).wrapping_sub(24)
+            };
+            let out = Command::new(&path).arg(x.to_string()).output()?;
+            assert!(out.status.success());
+            assert_eq!(
+                String::from_utf8(out.stdout)?.trim(),
+                expected.to_string(),
+                "{name}({x})"
+            );
+        }
+    }
+    Ok(())
+}

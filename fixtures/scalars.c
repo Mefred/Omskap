@@ -15,3 +15,11 @@ unsigned magnitude(unsigned x) {
 unsigned select_score(unsigned x) {
     return x == 123456789 ? 31 : 4*x + 1;
 }
+
+unsigned price(unsigned x) {
+    return x < 500 ? x * 3 + 7 : x * 5 - 24;
+}
+
+unsigned signed_price(unsigned x) {
+    return (int)x < -32 ? x * 3 + 7 : x * 5 - 24;
+}
