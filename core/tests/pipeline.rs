@@ -307,3 +307,38 @@ fn build_history_is_scoped_to_leaf_and_profile() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn lift_guarded_call_and_reject_broken_closures() -> Result<()> {
+    use omskap_core::program::Program;
+    let (_dir, mut p) = fixture(false);
+    p.discover(|_, _| true)?;
+    let root = *p.data.functions[&p.config.entry].calls.first().unwrap();
+    let helper = *p.data.functions[&root].calls.first().unwrap();
+    let program = Program::decode(&p, root)?;
+    assert_eq!(program.count(), 2);
+    assert!(program.body(false).contains("if (x == 0u)"));
+    assert!(
+        program
+            .source(false)
+            .contains(&format!("return fn_{helper:x}(x);"))
+    );
+    let mut broken = p.clone();
+    broken.data.functions.remove(&helper);
+    assert!(Program::decode(&broken, root).is_err());
+    let f = broken.data.functions.get_mut(&root).unwrap();
+    let call = f.code.iter_mut().find(|i| i.bytes[0] == 0xe8).unwrap();
+    let rel = (root as i64 - call.ip as i64 - 5) as i32;
+    call.bytes[1..].copy_from_slice(&rel.to_le_bytes());
+    f.calls = std::collections::BTreeSet::from([root]);
+    assert!(
+        Program::decode(&broken, root)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("Recursive")
+    );
+    p.data.functions.get_mut(&root).unwrap().calls.clear();
+    assert!(Program::decode(&p, root).is_err());
+    Ok(())
+}

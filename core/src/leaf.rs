@@ -18,9 +18,14 @@ impl Leaf {
             !f.incomplete && (2..=64).contains(&f.code.len()),
             "Requires a complete arithmetic leaf"
         );
+        ensure!(f.code[0].ip == f.address, "Wrong entry address");
+        Self::decode_path(&f.code.iter().collect::<Vec<_>>())
+    }
+    pub(crate) fn decode_path(code: &[&crate::Instruction]) -> Result<Self> {
+        ensure!((2..=64).contains(&code.len()), "Requires 2–64 instructions");
         let mut steps = vec![];
-        let mut expected = f.address;
-        for (index, i) in f.code.iter().enumerate() {
+        let mut expected = code[0].ip;
+        for (index, i) in code.iter().enumerate() {
             ensure!(i.ip == expected, "Noncontiguous arithmetic leaf");
             expected = expected
                 .checked_add(i.bytes.len() as u64)
@@ -40,7 +45,7 @@ impl Leaf {
                 [0x83, 0xe8, n] if index > 0 => steps.push(Step::Add(signed(*n).wrapping_neg())),
                 [0x83, 0xf0, n] if index > 0 => steps.push(Step::Xor(signed(*n))),
                 [0x6b, 0xc0, n] if index > 0 => steps.push(Step::Multiply(signed(*n))),
-                [0xc3] if index + 1 == f.code.len() => return Ok(Self(steps)),
+                [0xc3] if index + 1 == code.len() => return Ok(Self(steps)),
                 _ => anyhow::bail!("Unsupported encoding at {:x}", i.ip),
             }
         }

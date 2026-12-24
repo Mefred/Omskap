@@ -26,6 +26,7 @@ target/debug/omskap-core list /tmp/demo
 target/debug/omskap-core leaves /tmp/demo
 target/debug/omskap-core scan /tmp/demo
 target/debug/omskap-core cfg /tmp/demo 401013 > /tmp/branch.dot
+target/debug/omskap-core source /tmp/demo 401013 > /tmp/recovered.c
 target/debug/omskap-core show /tmp/demo 401020
 target/debug/omskap-core validate /tmp/demo 401020
 target/debug/omskap-core export /tmp/demo 401020

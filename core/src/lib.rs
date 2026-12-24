@@ -12,6 +12,7 @@ pub mod ai;
 pub mod cfg;
 pub mod leaf;
 pub mod native;
+pub mod program;
 mod unwind;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
