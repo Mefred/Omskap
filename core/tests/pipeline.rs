@@ -228,3 +228,16 @@ fn lea_requires_the_supported_registers_and_contiguous_bytes() -> Result<()> {
     assert!(Leaf::decode(&f).is_err());
     Ok(())
 }
+
+#[test]
+fn optimization_switch_controls_the_validated_leaf() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "fold.S");
+    let entry = p.config.entry;
+    p.config.optimize = false;
+    p.discover(|_, _| true)?;
+    assert!(native::validate(&mut p, entry)?.contains("7 → 7 steps"));
+    p.config.optimize = true;
+    assert!(native::validate(&mut p, entry)?.contains("7 → 4 steps"));
+    assert_eq!(Project::open(p.dir)?.data.reports.len(), 2);
+    Ok(())
+}

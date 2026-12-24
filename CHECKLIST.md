@@ -8,6 +8,7 @@
 - [x] ELF .eh_frame and PE .pdata candidate discovery. Tested with stripped functions unreachable by direct calls. Unwind ranges may include fragments.
 - [x] Basic-block derivation, Graphviz DOT export and synchronized assembly/IR navigation. Both conditional paths smoke-tested in GPUI.
 - [x] Exact byte subset documented in README lifted to unsigned C, compiled to a native object without AI. Tests reject unsupported functions and altered IR.
+- [x] Typed u32 arithmetic steps and modular affine folding. Stripped optimized C and hand-written assembly tested against original instructions.
 - [x] Return-value comparison on 65,536 inputs, publish on success, persisted results and per-run CPU timings.
 - [x] Offline provider tests exercise context selection, persistent caching and spending guard.
 - [x] Reproducible assembly fixture and local formatting, strict lint, build and test commands. GitHub Actions workflow added, remote execution unverified.

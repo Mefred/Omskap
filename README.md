@@ -13,7 +13,7 @@ cargo build --locked --workspace
 cargo run --locked -p omskap
 ```
 
-**New project** opens a Zenity file picker. Select an executable, then name a **new directory** in an existing parent. Discovery starts automatically. Open restores the whole directory. Discover resumes a checkpoint. Search filters names, hexadecimal addresses or discovery sources such as `unwind` and `direct call`. Click a caller or callee to navigate. Target toggles generic and Intel profiles. Optimize switches between -O0 and -O3. Validate builds, compares and times the selected supported function.
+**New project** opens a Zenity file picker. Select an executable, then name a **new directory** in an existing parent. Discovery starts automatically. Open restores the whole directory. Discover resumes a checkpoint. Search filters names, hexadecimal addresses or discovery sources such as `unwind` and `direct call`. Click a caller or callee to navigate. Target toggles generic and Intel profiles. Optimize switches between -O0 and -O3. When enabled, Omskap combines adjacent arithmetic into a wrapping multiply and add, preserving XOR boundaries. The pseudocode pane previews changed steps before validation. Validate builds, compares and times the selected supported function.
 
 ### Reproduce the vertical slice
 

@@ -1,6 +1,6 @@
 use anyhow::{Result, ensure};
 use gpui::*;
-use omskap_core::{Project, ai, native};
+use omskap_core::{Project, ai, leaf::Leaf, native};
 use std::{
     process::Command,
     sync::{
@@ -531,7 +531,15 @@ impl Render for Desk {
                         .min_h_0()
                         .child(pane(
                             "PSEUDOCODE",
-                            native::lift(f).unwrap_or_else(|e| format!("Unavailable • {e}")),
+                            match Leaf::decode(f) {
+                                Ok(leaf) if c.optimize && leaf.folded() != leaf => format!(
+                                    "{}\n\nProposed after folding • validate to publish\n{}",
+                                    leaf.emit(),
+                                    leaf.folded().emit()
+                                ),
+                                Ok(leaf) => leaf.emit(),
+                                Err(e) => format!("Unavailable • {e}"),
+                            },
                         ))
                         .child(pane("OPENAI   /   REVIEW ONLY", draft)),
                 );

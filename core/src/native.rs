@@ -1,9 +1,10 @@
 // Only emit constants and operators selected by the byte-level recognizer.
 use super::*;
+use crate::leaf::Leaf;
 use std::process::Command;
 
 pub fn lift(f: &Function) -> Result<String> {
-    Ok(crate::leaf::Leaf::decode(f)?.emit())
+    Ok(Leaf::decode(f)?.emit())
 }
 
 pub fn validate(p: &mut Project, address: u64) -> Result<String> {
@@ -12,7 +13,14 @@ pub fn validate(p: &mut Project, address: u64) -> Result<String> {
         "Linux ELF only"
     );
     let f = p.data.functions.get(&address).context("Unknown address")?;
-    let body = lift(f)?;
+    let original = Leaf::decode(f)?;
+    let candidate = if p.config.optimize {
+        original.folded()
+    } else {
+        Leaf(original.0.clone())
+    };
+    let body = candidate.emit();
+    let steps = format!("{} → {} steps", original.0.len(), candidate.0.len());
     let input = p.input()?;
     let file = object::File::parse(&*input)?;
     let bytes: Vec<_> = f
@@ -83,7 +91,7 @@ int main(void){{
     let report = if out.status.success() {
         atomic(&p.dir.join(&name), &fs::read(dir.join("leaf.o"))?)?;
         format!(
-            "{name} passed 65536 inputs | {}",
+            "{name} passed 65536 inputs | {steps} | {}",
             String::from_utf8_lossy(&out.stdout)
         )
     } else {
