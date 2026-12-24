@@ -3,28 +3,7 @@ use super::*;
 use std::process::Command;
 
 pub fn lift(f: &Function) -> Result<String> {
-    ensure!(
-        !f.incomplete && (2..=64).contains(&f.code.len()),
-        "Requires a complete arithmetic leaf"
-    );
-    let mut body = "uint32_t y = x;\n".to_owned();
-    for (index, i) in f.code.iter().enumerate() {
-        match i.bytes.as_slice() {
-            [0x89, 0xf8] if index == 0 => (),
-            [0xc3] if index + 1 == f.code.len() => return Ok(body + "return y;"),
-            [0x83, 0xc0, n] | [0x83, 0xe8, n] | [0x83, 0xf0, n] | [0x6b, 0xc0, n] if index > 0 => {
-                let op = match (i.bytes[0], i.bytes[1]) {
-                    (0x6b, _) => "*",
-                    (_, 0xc0) => "+",
-                    (_, 0xe8) => "-",
-                    _ => "^",
-                };
-                body += &format!("y {op}= {}u;\n", *n as i8 as u32);
-            }
-            _ => anyhow::bail!("Unsupported encoding at {:x}", i.ip),
-        }
-    }
-    anyhow::bail!("Missing ret")
+    Ok(crate::leaf::Leaf::decode(f)?.emit())
 }
 
 pub fn validate(p: &mut Project, address: u64) -> Result<String> {

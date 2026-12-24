@@ -181,3 +181,50 @@ fn corroborating_sources_survive_rescan_and_legacy_snapshots() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn optimized_c_leaf_round_trips() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("score");
+    let status = Command::new("cc")
+        .args([
+            "-O2",
+            "-nostdlib",
+            "-static",
+            "-s",
+            "-fcf-protection=none",
+            "-Wl,-e,score",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/score.c"),
+            "-o",
+        ])
+        .arg(&input)
+        .status()?;
+    assert!(status.success());
+    let mut p = Project::create(dir.path().join("project"), &input)?;
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    assert!(native::validate(&mut p, entry)?.contains("passed"));
+    Ok(())
+}
+
+#[test]
+fn lea_requires_the_supported_registers_and_contiguous_bytes() -> Result<()> {
+    use omskap_core::leaf::{Leaf, Step};
+    let (_dir, mut p) = fixture(false);
+    p.discover(|_, _| true)?;
+    let mut f = p.data.functions.last_key_value().unwrap().1.clone();
+    f.code.truncate(2);
+    f.code[0].bytes = vec![0x8d, 0x44, 0xbf, 0xff];
+    f.code[1].ip = f.address + 4;
+    f.code[1].bytes = vec![0xc3];
+    assert_eq!(
+        Leaf::decode(&f)?.0,
+        [Step::Multiply(5), Step::Add(u32::MAX)]
+    );
+    f.code[1].ip += 1;
+    assert!(Leaf::decode(&f).is_err());
+    f.code[1].ip -= 1;
+    f.code[0].bytes[2] = 0xbe;
+    assert!(Leaf::decode(&f).is_err());
+    Ok(())
+}
