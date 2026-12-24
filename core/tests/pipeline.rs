@@ -622,3 +622,24 @@ fn sqlite_migrates_snapshots_indexes_calls_and_rejects_stale_writes() -> Result<
     assert_eq!(fs::read(legacy.join("analysis.json"))?, snapshot);
     Ok(())
 }
+
+#[test]
+fn constant_targets_cross_joins_and_resume_truncated_blocks() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "indirect.S");
+    p.config.max_instructions = 2;
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    assert_eq!(p.data.functions[&entry].truncated_at, Some(2));
+    let mut p = Project::open(p.dir)?;
+    p.config.max_instructions = 128;
+    p.discover(|_, _| true)?;
+    let p = Project::open(p.dir)?;
+    assert_eq!(p.data.functions.len(), 2);
+    let f = &p.data.functions[&entry];
+    let g = omskap_core::ssa::Graph::lift(f)?;
+    assert_eq!(g.call_targets(), f.inferred_calls);
+    let target = *f.calls.first().unwrap();
+    assert_eq!(p.data.functions[&target].evidence, "SSA indirect call");
+    assert!(g.listing().contains("Branch"));
+    Ok(())
+}

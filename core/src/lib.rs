@@ -15,6 +15,7 @@ pub mod native;
 mod process;
 pub mod program;
 mod scalar;
+pub mod ssa;
 mod storage;
 mod unwind;
 
@@ -55,6 +56,10 @@ pub struct Function {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub additional_evidence: BTreeSet<String>,
     pub calls: BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inferred_calls: BTreeMap<u64, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated_at: Option<usize>,
     pub code: Vec<Instruction>,
     pub incomplete: bool,
 }
@@ -195,8 +200,17 @@ impl Project {
             if !progress(count, queue.len() + 1) {
                 break;
             }
+            if self
+                .data
+                .functions
+                .get(&address)
+                .and_then(|f| f.truncated_at)
+                .is_some_and(|limit| limit < self.config.max_instructions)
+            {
+                self.data.functions.remove(&address);
+            }
             if !self.data.functions.contains_key(&address) {
-                if count >= self.config.max_functions {
+                if self.data.functions.len() == count && count >= self.config.max_functions {
                     break;
                 }
                 let mut f = Function {
@@ -209,6 +223,8 @@ impl Project {
                         .unwrap_or_else(|| format!("sub_{address:x}")),
                     code: vec![],
                     calls: BTreeSet::new(),
+                    inferred_calls: BTreeMap::new(),
+                    truncated_at: None,
                     incomplete: false,
                 };
                 let mut todo = VecDeque::from([address]);
@@ -218,6 +234,7 @@ impl Project {
                         continue;
                     }
                     if f.code.len() >= self.config.max_instructions {
+                        f.truncated_at = Some(self.config.max_instructions);
                         f.incomplete = true;
                         break;
                     }
@@ -266,12 +283,33 @@ impl Project {
                     dirty.clear();
                 }
             }
-            queue.extend(
-                self.data.functions[&address]
-                    .calls
-                    .iter()
-                    .map(|&a| (a, "direct call")),
-            );
+            let f = self.data.functions.get_mut(&address).unwrap();
+            if f.incomplete
+                && f.inferred_calls.is_empty()
+                && f.code.iter().any(|i| i.op == "Call_rm64")
+                && let Ok(graph) = ssa::Graph::lift(f)
+            {
+                for (site, target) in graph.call_targets() {
+                    if at(target).is_some()
+                        && f.code.iter().any(|i| i.ip == site && i.op == "Call_rm64")
+                    {
+                        f.inferred_calls.insert(site, target);
+                        f.calls.insert(target);
+                        dirty.insert(address);
+                    }
+                }
+            }
+            let inferred: BTreeSet<_> = f.inferred_calls.values().copied().collect();
+            queue.extend(f.calls.iter().map(|&a| {
+                (
+                    a,
+                    if inferred.contains(&a) {
+                        "SSA indirect call"
+                    } else {
+                        "direct call"
+                    },
+                )
+            }));
         }
         self.checkpoint(Some(&dirty))
     }

@@ -3,7 +3,7 @@ use omskap_core::*;
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().context(
-        "new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | show/cfg/source/validate/export/ai DIR HEX",
+        "new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | show/ssa/cfg/source/validate/export/ai DIR HEX",
     )?;
     let dir = args.next().context("Missing project directory")?.into();
     let mut p = if cmd == "new" {
@@ -14,13 +14,20 @@ fn main() -> Result<()> {
     } else {
         Project::open(dir)?
     };
-    if matches!(cmd.as_str(), "cfg" | "source") {
+    if matches!(cmd.as_str(), "cfg" | "source" | "ssa") {
         let address = u64::from_str_radix(
             args.next()
                 .context("Expected hex address")?
                 .trim_start_matches("0x"),
             16,
         )?;
+        if cmd == "ssa" {
+            let f = p.data.functions.get(&address).context("Unknown function")?;
+            let g = ssa::Graph::lift(f)?;
+            print!("{}", g.listing());
+            println!("Call sites: {:x?}", g.call_targets());
+            return Ok(());
+        }
         if cmd == "source" {
             anyhow::ensure!(p.config.format == "Elf", "SysV ELF only");
             print!(

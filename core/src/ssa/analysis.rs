@@ -1,0 +1,114 @@
+//! Forward constant propagation. Missing bindings are unknown. Joins only
+//! retain constants on which every incoming edge agrees.
+use super::*;
+use std::collections::{VecDeque, btree_map::Entry};
+type State = BTreeMap<Slot, u64>;
+
+impl Binary {
+    fn eval(self, x: u64, y: u64) -> u64 {
+        match self {
+            Self::Add => x.wrapping_add(y),
+            Self::Sub => x.wrapping_sub(y),
+            Self::Mul => x.wrapping_mul(y),
+            Self::And => x & y,
+            Self::Or => x | y,
+            Self::Xor => x ^ y,
+            Self::Shl => x.wrapping_shl(y as u32),
+            Self::Shr => x.wrapping_shr(y as u32),
+            Self::Sar => (x as i64).wrapping_shr(y as u32) as u64,
+            Self::Eq => (x == y).into(),
+            Self::Lt => (x < y).into(),
+        }
+    }
+}
+impl Op {
+    fn eval(self, params: &State, v: &[Option<u64>]) -> Option<u64> {
+        match self {
+            Self::Param(s) => params.get(&s).copied(),
+            Self::Const(n) => Some(n),
+            Self::Bin(Binary::Xor | Binary::Sub, a, b) if a == b => Some(0),
+            Self::Bin(op, a, b) => Some(op.eval(v[a]?, v[b]?)),
+            Self::SignExtend(a, w) => Some((((v[a]? << (64 - w)) as i64) >> (64 - w)) as u64),
+            Self::Select(c, t, f) => {
+                if v[c]? != 0 {
+                    v[t]
+                } else {
+                    v[f]
+                }
+            }
+            _ => None,
+        }
+    }
+}
+impl Graph {
+    pub fn constants(&self) -> BTreeMap<u64, Vec<Option<u64>>> {
+        let mut entries = BTreeMap::from([(self.entry, State::new())]);
+        let mut todo = VecDeque::from([self.entry]);
+        let mut result = BTreeMap::new();
+        while let Some(ip) = todo.pop_front() {
+            let Some(b) = self.blocks.get(&ip) else {
+                continue;
+            };
+            let mut state = entries[&ip].clone();
+            let mut vals = Vec::new();
+            for v in &b.values {
+                vals.push(v.op.eval(&state, &vals));
+            }
+            for (&s, &id) in &b.outputs {
+                if let Some(k) = vals[id] {
+                    state.insert(s, k);
+                } else {
+                    state.remove(&s);
+                }
+            }
+            let edges = match b.exit {
+                Exit::Jump(t) => vec![t],
+                Exit::Branch {
+                    condition,
+                    taken,
+                    otherwise,
+                } => match vals[condition] {
+                    Some(0) => vec![otherwise],
+                    Some(_) => vec![taken],
+                    None => vec![taken, otherwise],
+                },
+                Exit::Call { resume, .. } => {
+                    state.clear();
+                    vec![resume]
+                }
+                Exit::Return(_) | Exit::Indirect(_) => vec![],
+            };
+            result.insert(ip, vals);
+            for next in edges {
+                let changed = match entries.entry(next) {
+                    Entry::Vacant(e) => {
+                        e.insert(state.clone());
+                        true
+                    }
+                    Entry::Occupied(mut e) => {
+                        let old = e.get().len();
+                        e.get_mut().retain(|k, v| state.get(k) == Some(v));
+                        old != e.get().len()
+                    }
+                };
+                if changed {
+                    todo.push_back(next);
+                }
+            }
+        }
+        result
+    }
+    pub fn call_targets(&self) -> BTreeMap<u64, u64> {
+        let constants = self.constants();
+        self.blocks
+            .iter()
+            .filter_map(|(ip, b)| {
+                if let Exit::Call { target, .. } = b.exit {
+                    Some((b.values.last()?.ip, constants.get(ip)?[target]?))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+}

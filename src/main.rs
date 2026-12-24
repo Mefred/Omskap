@@ -18,6 +18,7 @@ struct Desk {
     project: Option<Arc<Project>>,
     selected: u64,
     block: Option<u64>,
+    detail: Option<(u64, SharedString)>,
     query: String,
     buildable: BTreeMap<u64, &'static str>,
     startup: Option<Result<String, String>>,
@@ -32,6 +33,7 @@ enum Event {
     Progress(String),
     Done(Result<(Arc<Project>, String)>),
     Search(String),
+    Detail(u64, String),
     Candidates(BTreeMap<u64, &'static str>, Result<String, String>),
 }
 fn dialog(args: &[&str]) -> Result<String> {
@@ -46,6 +48,7 @@ impl Desk {
                 self.filter_buildable = !self.filter_buildable;
                 self.page = 0;
             }
+            "Machine IR" => self.detail = None,
             "Pause" => self.control.store(1, Relaxed),
             "Resume" => self.control.store(0, Relaxed),
             "Cancel" => self.control.store(2, Relaxed),
@@ -97,6 +100,17 @@ impl Desk {
                             }
                             _ => previous.context("Create or open a project first")?,
                         };
+                        if action == "SSA" {
+                            let f = project
+                                .data
+                                .functions
+                                .get(&addr)
+                                .context("Select a function")?;
+                            let g = omskap_core::ssa::Graph::lift(f)?;
+                            let summary = format!("{} SSA blocks", g.blocks.len());
+                            let _ = tx.send(Event::Detail(addr, g.listing()));
+                            return Ok((project, summary));
+                        }
                         if action == "Search" {
                             return Ok((project, "Filtered".into()));
                         }
@@ -228,6 +242,9 @@ impl Desk {
                                             s.buildable = set;
                                             s.page = 0;
                                         }
+                                        Event::Detail(ip, body) => {
+                                            s.detail = Some((ip, body.into()))
+                                        }
                                         Event::Search(q) => {
                                             s.query = q.to_lowercase();
                                             s.page = 0;
@@ -245,6 +262,7 @@ impl Desk {
                                                         s.query.clear();
                                                         s.filter_buildable = false;
                                                         s.block = None;
+                                                        s.detail = None;
                                                         s.selected = p.config.entry;
                                                         s.page = 0;
                                                     }
@@ -532,7 +550,16 @@ impl Render for Desk {
             let mut asm = String::new();
             let mut ir = String::new();
             let blocks = f.blocks();
+            let detail = self.detail.as_ref().filter(|(ip, _)| *ip == f.address);
             let mut flow = row()
+                .child(button(
+                    if detail.is_some() {
+                        "Machine IR"
+                    } else {
+                        "SSA"
+                    },
+                    cx,
+                ))
                 .flex_wrap()
                 .child(caption(format!("BLOCKS   {}", blocks.len())))
                 .child(block_link("All".into(), None, cx));
@@ -605,7 +632,7 @@ impl Render for Desk {
                         .flex_1()
                         .min_h_0()
                         .child(pane("ASSEMBLY", asm))
-                        .child(pane("MACHINE IR   /   CFG", ir)),
+                        .child(if let Some((_,text))=detail{pane("SSA   /   STATE TRANSFERS", text.to_string())}else{pane("MACHINE IR   /   CFG", ir)}),
                 )
                 .child(
                     row()
