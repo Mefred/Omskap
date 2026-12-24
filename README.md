@@ -32,6 +32,14 @@ target/debug/omskap /tmp/demo
 
 Use the last address printed by list if your linker chooses a different base. The three stripped functions are the entry point, a branch with two returns and an arithmetic leaf computing 3x + 7 modulo 2³². Only the leaf is supported for compilation. The PE test links the same bytes into a Windows container exclusively for static parsing.
 
+### Follow a branch
+
+Select the middle function in the fixture. **Taken** follows the zero case to XOR and RET. **Fallthrough** shows the call and return. **All** restores both panes to the full function. Pseudocode, reconstruction and validation always apply to the entire selected function.
+
+![Branch navigation in GPUI](docs/branches.png)
+
+The CLI cfg command writes Graphviz DOT to standard output. Render the example with `dot -Tsvg /tmp/branch.dot -o /tmp/branch.svg` if Graphviz is installed. Dashed nodes indicate known targets outside the decoded instructions.
+
 ## How it works
 
 - **src/main.rs** owns the GPUI workbench. A worker thread handles dialogs, persistence, discovery, inference and compilation. A channel posts events to the UI. One operation runs at a time. Pause and cancel are cooperative at function boundaries. The function list refreshes after completion or cancellation.

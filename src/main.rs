@@ -16,6 +16,7 @@ use std::{
 struct Desk {
     project: Option<Arc<Project>>,
     selected: u64,
+    block: Option<u64>,
     query: String,
     logs: Vec<String>,
     busy: bool,
@@ -182,6 +183,7 @@ impl Desk {
                                                         "Open" | "Restore" | "New project"
                                                     ) {
                                                         s.query.clear();
+                                                        s.block = None;
                                                         s.selected = p.config.entry;
                                                         s.page = 0;
                                                     }
@@ -234,6 +236,21 @@ fn button(label: &'static str, cx: &mut Context<Desk>) -> impl IntoElement {
         .cursor_pointer()
         .child(label)
         .on_click(cx.listener(move |s, _, _, cx| s.run(label, cx)))
+}
+fn block_link(label: String, target: Option<u64>, cx: &mut Context<Desk>) -> impl IntoElement {
+    div()
+        .id(SharedString::from(label.clone()))
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .bg(rgb(0x243144))
+        .hover(|d| d.bg(rgb(0x39516b)))
+        .cursor_pointer()
+        .child(label)
+        .on_click(cx.listener(move |s, _, _, cx| {
+            s.block = target;
+            cx.notify()
+        }))
 }
 fn pane(title: &'static str, body: String) -> impl IntoElement {
     col()
@@ -364,6 +381,7 @@ impl Render for Desk {
                         if f.incomplete { "partial" } else { "decoded" }
                     )))
                     .on_click(cx.listener(move |s, _, _, cx| {
+                        s.block = None;
                         s.selected = id;
                         cx.notify()
                     })),
@@ -415,6 +433,7 @@ impl Render for Desk {
                             n.name
                         ))
                         .on_click(cx.listener(move |s, _, _, cx| {
+                            s.block = None;
                             s.selected = id;
                             cx.notify()
                         })),
@@ -422,9 +441,53 @@ impl Render for Desk {
             }
             let mut asm = String::new();
             let mut ir = String::new();
-            for i in &f.code {
-                asm += &format!("{:08x}   {}\n", i.ip, i.asm);
-                ir += &format!("{:x}  {} → {:x?}\n", i.ip, i.op, i.successors);
+            let blocks = f.blocks();
+            let mut flow = row()
+                .flex_wrap()
+                .child(caption(format!("{} BLOCKS", blocks.len())))
+                .child(block_link("All".into(), None, cx));
+            if let Some(block) = blocks
+                .iter()
+                .find(|b| b.start == self.block.unwrap_or(f.address))
+            {
+                flow = flow.child(block_link(
+                    format!("Focus {:x}", block.start),
+                    Some(block.start),
+                    cx,
+                ));
+                for (index, &target) in block.edges.iter().enumerate() {
+                    let edge = match (block.edges.len(), index) {
+                        (2, 0) => "Taken",
+                        (2, 1) => "Fallthrough",
+                        _ => "Next",
+                    };
+                    if blocks.iter().any(|b| b.start == target) {
+                        flow = flow.child(block_link(
+                            format!("{edge} → {target:x}"),
+                            Some(target),
+                            cx,
+                        ));
+                    } else {
+                        flow = flow.child(format!("{edge} → {target:x} unresolved"));
+                    }
+                }
+                if block.edges.is_empty() {
+                    flow = flow.child("No known successors");
+                }
+            }
+            for block in blocks
+                .iter()
+                .filter(|b| self.block.is_none_or(|ip| ip == b.start))
+            {
+                if blocks.len() > 1 {
+                    let heading = format!("── {:08x} ──\n", block.start);
+                    asm += &heading;
+                    ir += &heading;
+                }
+                for i in &block.instructions {
+                    asm += &format!("{:08x}   {}\n", i.ip, i.asm);
+                    ir += &format!("{:x}  {} → {:x?}\n", i.ip, i.op, i.successors);
+                }
             }
             let draft = p
                 .data
@@ -446,6 +509,7 @@ impl Render for Desk {
                 });
             main = main
                 .child(graph)
+                .child(flow)
                 .child(
                     row()
                         .flex_1()
