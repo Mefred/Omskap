@@ -1,0 +1,53 @@
+use anyhow::{Context, Result};
+use omskap_core::*;
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let cmd = args
+        .next()
+        .context("new DIR FILE | scan DIR | list DIR | show/validate/ai DIR HEX")?;
+    let dir = args.next().context("Missing project directory")?.into();
+    let mut p = if cmd == "new" {
+        Project::create(
+            dir,
+            std::path::Path::new(&args.next().context("Expected executable")?),
+        )?
+    } else {
+        Project::open(dir)?
+    };
+    println!("{:?}", p.config);
+    match cmd.as_str() {
+        "new" | "scan" => p.discover(|_, _| true)?,
+        "list" => (),
+        "show" | "validate" | "ai" => {
+            let addr = u64::from_str_radix(
+                args.next()
+                    .context("Expected hex address")?
+                    .trim_start_matches("0x"),
+                16,
+            )?;
+            match cmd.as_str() {
+                "show" => println!(
+                    "{:#?}",
+                    p.data.functions.get(&addr).context("Unknown function")?
+                ),
+                "validate" => println!("{}", native::validate(&mut p, addr)?),
+                _ => {
+                    ai::reconstruct(&mut p, addr, &ai::OpenAi, &mut |_| true)?;
+                    println!("{}", serde_json::to_string_pretty(&p.data.drafts)?);
+                }
+            }
+        }
+        _ => anyhow::bail!("Unknown command"),
+    }
+    for f in p.data.functions.values() {
+        println!(
+            "{:x} {} {} B {} calls {:x?}",
+            f.address,
+            f.name,
+            f.size(),
+            f.evidence,
+            f.calls
+        )
+    }
+    Ok(())
+}

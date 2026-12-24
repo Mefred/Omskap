@@ -1,0 +1,260 @@
+use anyhow::{Context, Result, ensure};
+use iced_x86::{Decoder, FlowControl as Flow};
+use object::{Object, ObjectSection, ObjectSymbol};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs,
+    path::{Path, PathBuf},
+};
+pub mod ai;
+pub mod native;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Config {
+    pub original: PathBuf,
+    pub sha256: String,
+    pub format: String,
+    pub source: String,
+    pub entry: u64,
+    pub bytes: usize,
+    pub target: String,
+    pub cpu: String,
+    pub gpu: String,
+    pub graphics: String,
+    pub optimize: bool,
+    pub max_instructions: usize,
+    pub max_functions: usize,
+    pub model: String,
+    pub effort: String,
+    pub output_tokens: u32,
+    #[serde(default)]
+    pub pricing: Option<ai::Pricing>,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Instruction {
+    pub ip: u64,
+    pub bytes: Vec<u8>,
+    pub asm: String,
+    pub op: String,
+    pub successors: Vec<u64>,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Function {
+    pub address: u64,
+    pub name: String,
+    pub evidence: String,
+    pub calls: BTreeSet<u64>,
+    pub code: Vec<Instruction>,
+    pub incomplete: bool,
+}
+impl Function {
+    pub fn size(&self) -> usize {
+        self.code.iter().map(|i| i.bytes.len()).sum()
+    }
+}
+#[derive(Serialize, Deserialize, Default, Clone)]
+pub struct Analysis {
+    pub functions: BTreeMap<u64, Function>,
+    pub reports: Vec<String>,
+    pub drafts: Vec<ai::Draft>,
+}
+#[derive(Clone)]
+pub struct Project {
+    pub dir: PathBuf,
+    pub config: Config,
+    pub data: Analysis,
+}
+fn atomic(path: &Path, data: &[u8]) -> Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    std::io::Write::write_all(&mut temp, data)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    Ok(())
+}
+fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+impl Project {
+    pub fn create(dir: PathBuf, input: &Path) -> Result<Self> {
+        let bytes = fs::read(input)?;
+        let file = object::File::parse(&*bytes)?;
+        ensure!(
+            file.architecture() == object::Architecture::X86_64
+                && matches!(
+                    file.format(),
+                    object::BinaryFormat::Elf | object::BinaryFormat::Pe
+                ),
+            "Expected x86-64 ELF or PE"
+        );
+        ensure!(file.entry() != 0, "Missing executable entry");
+        let pe = file.format() == object::BinaryFormat::Pe;
+        let config = Config {
+            original: input.canonicalize()?,
+            sha256: hash(&bytes),
+            format: format!("{:?}", file.format()),
+            source: if pe {
+                "Windows x86-64"
+            } else {
+                "ELF x86-64 (Linux assumed)"
+            }
+            .into(),
+            entry: file.entry(),
+            bytes: bytes.len(),
+            target: "Linux x86-64".into(),
+            cpu: "Intel Meteor Lake".into(),
+            gpu: "Xe-LPG".into(),
+            graphics: "Vulkan".into(),
+            optimize: true,
+            max_instructions: 2048,
+            max_functions: 4096,
+            model: "gpt-5-mini".into(),
+            effort: "low".into(),
+            output_tokens: 2048,
+            pricing: None,
+        };
+        fs::create_dir(&dir)?;
+        let p = Self {
+            dir,
+            config,
+            data: Analysis::default(),
+        };
+        atomic(&p.dir.join("input.bin"), &bytes)?;
+        p.save()?;
+        Ok(p)
+    }
+    pub fn open(dir: PathBuf) -> Result<Self> {
+        let config = toml::from_str(&fs::read_to_string(dir.join("project.toml"))?)?;
+        let data = serde_json::from_slice(&fs::read(dir.join("analysis.json"))?)?;
+        let p = Self { dir, config, data };
+        p.input()?;
+        Ok(p)
+    }
+    pub fn input(&self) -> Result<Vec<u8>> {
+        let b = fs::read(self.dir.join("input.bin"))?;
+        ensure!(hash(&b) == self.config.sha256, "Input hash mismatch");
+        Ok(b)
+    }
+    pub fn save(&self) -> Result<()> {
+        atomic(
+            &self.dir.join("analysis.json"),
+            &serde_json::to_vec(&self.data)?,
+        )?;
+        atomic(
+            &self.dir.join("project.toml"),
+            toml::to_string_pretty(&self.config)?.as_bytes(),
+        )
+    }
+    pub fn discover(&mut self, mut progress: impl FnMut(usize, usize) -> bool) -> Result<()> {
+        let bytes = self.input()?;
+        let file = object::File::parse(&*bytes)?;
+        let mut sections = BTreeMap::new();
+        for s in file
+            .sections()
+            .filter(|s| s.kind() == object::SectionKind::Text)
+        {
+            sections.insert(s.address(), s.data()?);
+        }
+        let at = |ip: u64| {
+            let (&base, s) = sections.range(..=ip).next_back()?;
+            s.get((ip - base) as usize..).filter(|v| !v.is_empty())
+        };
+        at(file.entry()).context("Entry outside text")?;
+        let mut names = BTreeMap::new();
+        for s in file
+            .symbols()
+            .chain(file.dynamic_symbols())
+            .filter(|s| s.is_definition() && s.kind() == object::SymbolKind::Text)
+        {
+            names.insert(s.address(), s.name()?.to_string());
+        }
+        let mut queue = VecDeque::from([(file.entry(), "entry")]);
+        queue.extend(names.keys().map(|&a| (a, "symbol")));
+        let mut seen = BTreeSet::new();
+        while let Some((address, evidence)) = queue.pop_front() {
+            if !seen.insert(address) || at(address).is_none() {
+                continue;
+            }
+            let count = self.data.functions.len();
+            if !progress(count, queue.len() + 1) {
+                break;
+            }
+            if !self.data.functions.contains_key(&address) {
+                if count >= self.config.max_functions {
+                    break;
+                }
+                let mut f = Function {
+                    address,
+                    evidence: evidence.into(),
+                    name: names
+                        .get(&address)
+                        .cloned()
+                        .unwrap_or_else(|| format!("sub_{address:x}")),
+                    code: vec![],
+                    calls: BTreeSet::new(),
+                    incomplete: false,
+                };
+                let mut todo = VecDeque::from([address]);
+                let mut visited = BTreeSet::new();
+                while let Some(ip) = todo.pop_front() {
+                    if !visited.insert(ip) {
+                        continue;
+                    }
+                    if f.code.len() >= self.config.max_instructions {
+                        f.incomplete = true;
+                        break;
+                    }
+                    let Some(raw) = at(ip) else {
+                        f.incomplete = true;
+                        continue;
+                    };
+                    let i = Decoder::with_ip(64, raw, ip, 0).decode();
+                    if i.is_invalid() {
+                        f.incomplete = true;
+                        continue;
+                    }
+                    let next = i.next_ip();
+                    let dest = i.near_branch_target();
+                    let successors = match i.flow_control() {
+                        Flow::Next => vec![next],
+                        Flow::Call if i.is_call_near() => {
+                            f.calls.insert(dest);
+                            vec![next]
+                        }
+                        Flow::ConditionalBranch => vec![dest, next],
+                        Flow::UnconditionalBranch if i.is_jmp_short_or_near() => vec![dest],
+                        Flow::Return => vec![],
+                        Flow::IndirectCall => {
+                            f.incomplete = true;
+                            vec![next]
+                        }
+                        _ => {
+                            f.incomplete = true;
+                            vec![]
+                        }
+                    };
+                    todo.extend(&successors);
+                    f.code.push(Instruction {
+                        ip,
+                        bytes: raw[..i.len()].to_vec(),
+                        asm: i.to_string(),
+                        op: format!("{:?}", i.code()),
+                        successors,
+                    });
+                }
+                self.data.functions.insert(address, f);
+                if (count + 1).is_multiple_of(128) {
+                    self.save()?
+                }
+            }
+            queue.extend(
+                self.data.functions[&address]
+                    .calls
+                    .iter()
+                    .map(|&a| (a, "direct call")),
+            );
+        }
+        self.save()
+    }
+}

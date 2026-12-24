@@ -1,0 +1,106 @@
+use anyhow::Result;
+use omskap_core::{Project, ai, native};
+use serde_json::{Value, json};
+use std::{fs, process::Command};
+fn fixture(pe: bool) -> (tempfile::TempDir, Project) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/tiny.S");
+    let compile = |name: &str, args: &[&str]| {
+        assert!(
+            Command::new(name)
+                .current_dir(dir.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    compile("cc", &["-c", source, "-o", "input.o"]);
+    compile(
+        "ld",
+        &[
+            if pe { "-mi386pep" } else { "-melf_x86_64" },
+            "-s",
+            "-e",
+            "_start",
+            "input.o",
+            "-o",
+            "input",
+        ],
+    );
+    let p = Project::create(dir.path().join("project"), &dir.path().join("input")).unwrap();
+    (dir, p)
+}
+#[test]
+fn resume_branch_and_validate() -> Result<()> {
+    let (_dir, mut p) = fixture(false);
+    p.discover(|n, _| n < 1)?;
+    assert_eq!(p.data.functions.len(), 1);
+    let mut p = Project::open(p.dir)?;
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    let mid = *p.data.functions[&entry].calls.first().unwrap();
+    let leaf = *p.data.functions[&mid].calls.first().unwrap();
+    assert_eq!(p.data.functions.len(), 3);
+    assert_eq!(p.data.functions[&mid].code[1].successors.len(), 2);
+    assert!(native::validate(&mut p, mid).is_err());
+    assert!(native::validate(&mut p, leaf)?.contains("passed"));
+    let mut p = Project::open(p.dir)?;
+    assert_eq!(p.data.reports.len(), 1);
+    p.data.functions.get_mut(&leaf).unwrap().code[1].bytes[2] = 4;
+    assert!(native::validate(&mut p, leaf).is_err());
+    fs::write(p.dir.join("input.bin"), "changed")?;
+    assert!(Project::open(p.dir).is_err());
+    Ok(())
+}
+#[test]
+fn pe_read_only() -> Result<()> {
+    let (_dir, mut p) = fixture(true);
+    p.discover(|_, _| true)?;
+    assert_eq!(p.config.format, "Pe");
+    assert_eq!(p.data.functions.len(), 3);
+    let leaf = *p.data.functions.keys().last().unwrap();
+    assert!(native::validate(&mut p, leaf).is_err());
+    Ok(())
+}
+struct Offline;
+impl ai::Provider for Offline {
+    fn generate(&self, req: &Value, _: &mut dyn FnMut(usize) -> bool) -> Result<(String, Value)> {
+        let input: Value = serde_json::from_str(req["input"].as_str().unwrap())?;
+        assert_eq!(input["neighbors"].as_array().unwrap().len(), 1);
+        assert_eq!(input["instructions"][0]["asm"], "mov eax,edi");
+        assert!(input.get("original").is_none());
+        Ok((
+            json!({"summary":"test","source":"draft"}).to_string(),
+            json!({"total_tokens":10}),
+        ))
+    }
+}
+#[test]
+fn draft_cache_survives_reopen() -> Result<()> {
+    let (_dir, mut p) = fixture(false);
+    p.discover(|_, _| true)?;
+    let addr = *p.data.functions.keys().last().unwrap();
+    ai::reconstruct(&mut p, addr, &Offline, &mut |_| true)?;
+    let mut p = Project::open(p.dir)?;
+    ai::reconstruct(&mut p, addr, &Offline, &mut |_| true)?;
+    assert_eq!(p.data.drafts.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn spending_guard_precedes_request() -> Result<()> {
+    let (_dir, mut p) = fixture(false);
+    p.discover(|_, _| true)?;
+    let addr = *p.data.functions.keys().last().unwrap();
+    p.config.pricing = Some(ai::Pricing {
+        model: p.config.model.clone(),
+        input_per_million: 1.,
+        output_per_million: 1.,
+        budget_usd: 0.,
+    });
+    let err = ai::reconstruct(&mut p, addr, &Offline, &mut |_| true).unwrap_err();
+    assert!(err.to_string().contains("budget"));
+    assert!(p.data.drafts.is_empty());
+    Ok(())
+}

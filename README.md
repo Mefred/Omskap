@@ -1,0 +1,69 @@
+# Omskap
+
+An experimental Linux x86-64 workbench for inspecting PE and ELF files and recompiling small integer functions. The GPUI app and CLI use the same Rust analysis library. No API key is needed for discovery, compilation or tests.
+![GPUI inspecting the stripped arithmetic fixture](docs/workbench.png)
+
+## Run
+
+Use current stable Rust with rustfmt and Clippy, GNU binutils with the i386pep linker emulation, GCC 12+, an X11 session (or XWayland), and a Vulkan driver. Debian 13 packages include:
+
+```sh
+sudo apt install build-essential binutils pkg-config libssl-dev libfontconfig-dev libxcb1-dev libxkbcommon-x11-dev mesa-vulkan-drivers zenity curl
+cargo build --locked --workspace
+cargo run --locked -p omskap
+```
+
+**New project** opens a Zenity file picker. Select an executable, then name a **new directory** in an existing parent. Discovery starts automatically. Open restores the whole directory. Discover resumes a checkpoint. Search filters names or hexadecimal addresses. Click a caller or callee to navigate. Target toggles generic and Intel profiles. Optimize switches between -O0 and -O3. Validate builds, compares and times the selected supported function.
+
+### Reproduce the vertical slice
+
+From the checkout, use a fresh project path each time.
+
+```sh
+cc -nostdlib -static -s fixtures/tiny.S -o /tmp/tiny
+target/debug/omskap-core new /tmp/demo /tmp/tiny
+target/debug/omskap-core list /tmp/demo
+target/debug/omskap-core scan /tmp/demo
+target/debug/omskap-core show /tmp/demo 401020
+target/debug/omskap-core validate /tmp/demo 401020
+target/debug/omskap /tmp/demo
+```
+
+Use the last address printed by list if your linker chooses a different base. The three stripped functions are the entry point, a branch with two returns and an arithmetic leaf computing 3x + 7 modulo 2³². Only the leaf is supported for compilation. The PE test links the same bytes into a Windows container exclusively for static parsing.
+
+## How it works
+
+- **src/main.rs** owns the GPUI workbench. A worker thread handles dialogs, persistence, discovery, inference and compilation. A channel posts events to the UI. One operation runs at a time. Pause and cancel are cooperative at function boundaries. The function list refreshes after completion or cancellation.
+- **core/src/lib.rs** uses object for executable text sections and symbols, then iced-x86 for recursive traversal. Breadth-first queues deduplicate addresses, starting from entry and defined text symbols. Direct near calls enqueue new functions. Conditional jumps explore both paths. Machine IR records instruction addresses, original bytes, opcode IDs, formatted assembly and intraprocedural successors. Calls are separate function edges. Partial indicates a decoding or traversal limit, indirect transfer or unsupported flow such as syscall. Decoded does not guarantee correct boundaries. Tail jumps can merge functions and thunks can count as functions.
+- **Project storage** consists of a portable input.bin copy, project.toml and an analysis.json snapshot keyed by virtual address. SHA-256 is checked on open and before analysis. Individual files are atomically replaced. Discovery checkpoints every 128 new functions and on normal stop. Resume reconstructs queues from existing edges. A crash can lose the latest batch. Use one writer. Large projects incur full snapshot rewrites. Edit TOML with the app closed. max_functions and max_instructions default to 4096 and 2048. Raising the latter requires a new project to revisit truncated bodies.
+- **core/src/native.rs** recognizes exact bytes for mov eax,edi (89 f8), followed by zero or more imul eax,eax,imm8 (6b c0), add/sub/xor eax,imm8 (83 c0/e8/f0), then ret (c3), at most 64 instructions total. Linux SysV uint32_t input and return only. The same deterministic lift produces pseudocode and C. The generic profile uses -mtune=generic. The Meteor Lake profile approximates hybrid CPU scheduling with -mtune=alderlake. Xe-LPG and Vulkan are metadata.
+- **Validation** checks the whitelisted bytes against the input text, embeds those bytes as a reference leaf in a temporary native harness, and compares GCC output on 65,536 deterministic values including boundary cases. Only passing objects are published as leaf-*.o with symbol recovered. Timings are single CPU-time samples over a million calls including loop overhead. They can vary widely. Import never starts the original program. Use trusted projects and a controlled development machine. This is not an execution sandbox.
+
+## Optional OpenAI drafts
+
+Set OPENAI_API_KEY securely in the launching process. Use Model to set the model and reasoning effort (blank omits reasoning). Reconstruct or `target/debug/omskap-core ai /tmp/demo 401020` explicitly sends a request to the official Responses API. Allow HTTPS to api.openai.com. Only use inputs you have permission to share.
+
+**core/src/ai.rs** sends up to 128 instructions including their bytes, platform, available lift, and up to eight adjacent function names, addresses and short prior summaries. curl reads the authorization header from stdin. Streaming updates the byte count. Cancellation is checked on incoming lines with a 120-second request timeout. Completed structured drafts and usage are cached by request hash in analysis.json. The UI shows the latest draft. No generated text is executed or accepted.
+
+Set output_tokens in project.toml. To enable estimated spending checks, append a pricing table and substitute current rates for these illustrative values.
+
+```toml
+[pricing]
+model = "gpt-5-mini"
+input_per_million = 1.0
+output_per_million = 4.0
+budget_usd = 0.50
+```
+
+The guard sums priced drafts and reserves an estimate based on request bytes plus overhead and the output cap. It excludes failed, canceled, unpriced and external requests. It cannot enforce a provider billing limit. Update rates when changing model. Without pricing there is no spending check.
+
+## Development
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo build --workspace --locked
+cargo test --workspace --locked
+```
+
+See [implementation checklist](CHECKLIST.md). The fixture and implementation are distributed under the repository's Apache 2.0 license.

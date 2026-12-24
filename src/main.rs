@@ -1,0 +1,528 @@
+use anyhow::{Result, ensure};
+use gpui::*;
+use omskap_core::{Project, ai, native};
+use std::{
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering::Relaxed},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+#[derive(Default)]
+struct Desk {
+    project: Option<Arc<Project>>,
+    selected: u64,
+    query: String,
+    logs: Vec<String>,
+    busy: bool,
+    control: Arc<AtomicU8>,
+    status: String,
+    page: usize,
+}
+enum Event {
+    Progress(String),
+    Done(Result<(Arc<Project>, String)>),
+    Search(String),
+}
+fn dialog(args: &[&str]) -> Result<String> {
+    let out = Command::new("zenity").args(args).output()?;
+    ensure!(out.status.success(), "Dialog canceled or unavailable");
+    Ok(String::from_utf8(out.stdout)?.trim_end().into())
+}
+impl Desk {
+    fn run(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        match action {
+            "Pause" => self.control.store(1, Relaxed),
+            "Resume" => self.control.store(0, Relaxed),
+            "Cancel" => self.control.store(2, Relaxed),
+            _ => {
+                if self.busy {
+                    return;
+                }
+                self.busy = true;
+                self.control = Arc::default();
+                let control = self.control.clone();
+                let previous = self.project.clone();
+                let addr = self.selected;
+                self.status = action.into();
+                self.logs.push(action.into());
+                let (tx, rx) = mpsc::channel();
+                thread::spawn(move || {
+                    let perform = || -> Result<(Arc<Project>, String)> {
+                        let mut project = match action {
+                            "New project" => {
+                                let bin = dialog(&[
+                                    "--file-selection",
+                                    "--title=Choose an ELF or PE executable",
+                                ])?;
+                                let path = dialog(&[
+                                    "--file-selection",
+                                    "--save",
+                                    "--title=Name a new project directory",
+                                ])?;
+                                Arc::new(Project::create(path.into(), bin.as_ref())?)
+                            }
+                            "Restore" => Arc::new(Project::open(
+                                std::env::args_os().nth(1).context("Missing path")?.into(),
+                            )?),
+                            "Open" => Arc::new(Project::open(
+                                dialog(&[
+                                    "--file-selection",
+                                    "--directory",
+                                    "--title=Open project",
+                                ])?
+                                .into(),
+                            )?),
+                            "Search" => {
+                                let query = dialog(&[
+                                    "--entry",
+                                    "--text=Function name or hex address (blank clears)",
+                                ])?;
+                                let _ = tx.send(Event::Search(query));
+                                previous.context("No project")?
+                            }
+                            _ => previous.context("Create or open a project first")?,
+                        };
+                        if action == "Search" {
+                            return Ok((project, "Filtered".into()));
+                        }
+                        let p = Arc::make_mut(&mut project);
+                        let mut msg = "Ready".to_string();
+                        match action {
+                            "Discover" | "New project" => {
+                                p.discover(|count, pending| {
+                                    while control.load(Relaxed) == 1 {
+                                        thread::sleep(Duration::from_millis(80))
+                                    }
+                                    let _ = tx.send(Event::Progress(format!(
+                                        "{count} functions   /   {pending} queued"
+                                    )));
+                                    control.load(Relaxed) != 2
+                                })?;
+                                msg = format!(
+                                    "Checkpoint saved • {} functions",
+                                    p.data.functions.len()
+                                );
+                            }
+                            "Save" => {
+                                p.save()?;
+                                msg = "Saved".into()
+                            }
+                            "Validate" => {
+                                native::validate(p, addr)?;
+                                msg = "Validation passed".into()
+                            }
+                            "Target" => {
+                                let c = &mut p.config;
+                                let meteor = c.cpu != "Intel Meteor Lake";
+                                (c.cpu, c.gpu, c.graphics) = if meteor {
+                                    ("Intel Meteor Lake".into(), "Xe-LPG".into(), "Vulkan".into())
+                                } else {
+                                    ("Generic x86-64".into(), "None".into(), "None".into())
+                                };
+                                p.save()?;
+                            }
+                            "Optimize" => {
+                                p.config.optimize = !p.config.optimize;
+                                p.save()?;
+                            }
+                            "Model" => {
+                                p.config.model = dialog(&[
+                                    "--entry",
+                                    "--text=OpenAI model",
+                                    "--entry-text",
+                                    &p.config.model,
+                                ])?;
+                                p.config.effort = dialog(&[
+                                    "--entry",
+                                    "--text=Reasoning effort (blank to omit)",
+                                    "--entry-text",
+                                    &p.config.effort,
+                                ])?;
+                                p.save()?;
+                            }
+                            "Reconstruct" => {
+                                ai::reconstruct(p, addr, &ai::OpenAi, &mut |n| {
+                                    let _ =
+                                        tx.send(Event::Progress(format!("Streaming • {n} bytes")));
+                                    control.load(Relaxed) != 2
+                                })?;
+                                msg = "Review draft available".into();
+                            }
+                            _ => (),
+                        }
+                        Ok((project, msg))
+                    };
+                    let _ = tx.send(Event::Done(perform()));
+                });
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        Timer::after(Duration::from_millis(70)).await;
+                        let mut finished = false;
+                        if this
+                            .update(cx, |s, cx| {
+                                for event in rx.try_iter() {
+                                    match event {
+                                        Event::Search(q) => {
+                                            s.query = q.to_lowercase();
+                                            s.page = 0;
+                                        }
+                                        Event::Progress(line) => s.status = line,
+                                        Event::Done(result) => {
+                                            finished = true;
+                                            s.busy = false;
+                                            match result {
+                                                Ok((p, msg)) => {
+                                                    if matches!(
+                                                        action,
+                                                        "Open" | "Restore" | "New project"
+                                                    ) {
+                                                        s.query.clear();
+                                                        s.selected = p.config.entry;
+                                                        s.page = 0;
+                                                    }
+                                                    s.project = Some(p);
+                                                    s.status = msg;
+                                                }
+                                                Err(e) => s.status = format!("{e:#}"),
+                                            }
+                                            s.logs.push(s.status.clone());
+                                        }
+                                    }
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                            || finished
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+}
+use anyhow::Context as _;
+fn row() -> Div {
+    div().flex().items_center().gap_2()
+}
+fn col() -> Div {
+    div().flex().flex_col().gap_2().min_h_0().min_w_0()
+}
+fn caption(s: impl Into<SharedString>) -> Div {
+    div().text_xs().text_color(rgb(0x73dbce)).child(s.into())
+}
+fn button(label: &'static str, cx: &mut Context<Desk>) -> impl IntoElement {
+    div()
+        .id(label)
+        .rounded_md()
+        .px_3()
+        .py_2()
+        .bg(rgb(if label == "Discover" {
+            0x17665f
+        } else {
+            0x243144
+        }))
+        .hover(|d| d.bg(rgb(0x39516b)))
+        .cursor_pointer()
+        .child(label)
+        .on_click(cx.listener(move |s, _, _, cx| s.run(label, cx)))
+}
+fn pane(title: &'static str, body: String) -> impl IntoElement {
+    col()
+        .flex_1()
+        .size_full()
+        .bg(rgb(0x141d2a))
+        .rounded_lg()
+        .p_3()
+        .child(caption(title))
+        .child(
+            div()
+                .id(title)
+                .overflow_scroll()
+                .flex_1()
+                .font_family("DejaVu Sans Mono")
+                .text_size(px(13.))
+                .line_height(px(22.))
+                .child(body),
+        )
+}
+impl Render for Desk {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut root = col()
+            .size_full()
+            .bg(rgb(0x0b111b))
+            .text_color(rgb(0xdde6f1))
+            .font_family("DejaVu Sans")
+            .text_size(px(13.))
+            .p_4()
+            .gap_3();
+        let mut bar = row().flex_wrap().child(
+            div()
+                .text_xl()
+                .mr_4()
+                .text_color(rgb(0x81eddb))
+                .child("OMSKAP"),
+        );
+        for label in [
+            "New project",
+            "Open",
+            "Save",
+            "Target",
+            "Discover",
+            "Pause",
+            "Resume",
+            "Cancel",
+        ] {
+            bar = bar.child(button(label, cx));
+        }
+        root = root.child(bar.child(div().text_color(rgb(0xf5bd7b)).child(
+            if self.busy && self.control.load(Relaxed) == 1 {
+                "Paused".into()
+            } else {
+                self.status.clone()
+            },
+        )));
+        let Some(p) = &self.project else {
+            return root.child(
+                col()
+                    .flex_1()
+                    .justify_center()
+                    .items_center()
+                    .child(caption("BINARY WORKBENCH    /    01"))
+                    .child(div().text_3xl().child("Inspect an executable"))
+                    .child("New project imports an x86-64 ELF or PE and starts discovery.")
+                    .child("Open restores a saved project directory."),
+            );
+        };
+        let c = &p.config;
+        root = root
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(caption(p.dir.display().to_string()))
+                    .child(format!(
+                        "{}   •   {} bytes   •   entry {:x}    →    {} / {} / {} / {}",
+                        c.source, c.bytes, c.entry, c.target, c.cpu, c.gpu, c.graphics
+                    )),
+            )
+            .child(div().text_xs().text_color(rgb(0x91a6bc)).child(format!(
+                "{}    SHA-256   {}",
+                c.original.display(),
+                c.sha256
+            )));
+        let mut list = col()
+            .w(px(275.))
+            .h_full()
+            .bg(rgb(0x111a27))
+            .rounded_lg()
+            .p_3()
+            .child(
+                row()
+                    .child(caption(format!("FUNCTIONS   {}", p.data.functions.len())))
+                    .child(button("Search", cx)),
+            )
+            .child(self.query.clone());
+        let mut items = col().id("functions").overflow_y_scroll().flex_1();
+        let matches: Vec<_> = p
+            .data
+            .functions
+            .values()
+            .filter(|f| {
+                self.query.is_empty()
+                    || f.name.to_lowercase().contains(&self.query)
+                    || format!("{:x}", f.address).contains(&self.query)
+            })
+            .collect();
+        for f in matches.iter().skip(self.page * 100).take(100) {
+            let id = f.address;
+            items = items.child(
+                col()
+                    .id(("fn", id))
+                    .flex_none()
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(if id == self.selected {
+                        0x204747
+                    } else {
+                        0x1b2636
+                    }))
+                    .hover(|d| d.bg(rgb(0x334559)))
+                    .cursor_pointer()
+                    .child(f.name.clone())
+                    .child(caption(format!(
+                        "{id:x}   {} B   {} calls   {}",
+                        f.size(),
+                        f.calls.len(),
+                        if f.incomplete { "partial" } else { "decoded" }
+                    )))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.selected = id;
+                        cx.notify()
+                    })),
+            );
+        }
+        list = list.child(items);
+        if matches.len() > 100 {
+            let last = (matches.len() - 1) / 100;
+            list =
+                list.child(
+                    row()
+                        .child(div().id("prev").cursor_pointer().child("‹ Prev").on_click(
+                            cx.listener(|s, _, _, cx| {
+                                s.page = s.page.saturating_sub(1);
+                                cx.notify()
+                            }),
+                        ))
+                        .child(format!("{} / {}", self.page + 1, last + 1))
+                        .child(div().id("next").cursor_pointer().child("Next ›").on_click(
+                            cx.listener(move |s, _, _, cx| {
+                                s.page = (s.page + 1).min(last);
+                                cx.notify()
+                            }),
+                        )),
+                );
+        }
+        let mut main = col().flex_1().h_full();
+        if let Some(f) = p.data.functions.get(&self.selected) {
+            let mut graph = row()
+                .flex_wrap()
+                .child(caption("CALL GRAPH"))
+                .child(format!("{}  /  {}", f.name, f.evidence));
+            for n in p
+                .data
+                .functions
+                .values()
+                .filter(|n| n.calls.contains(&f.address) || f.calls.contains(&n.address))
+                .take(12)
+            {
+                let id = n.address;
+                graph = graph.child(
+                    div()
+                        .id(("edge", id))
+                        .cursor_pointer()
+                        .text_color(rgb(0x91baff))
+                        .child(format!(
+                            "{} {}",
+                            if f.calls.contains(&id) { "→" } else { "←" },
+                            n.name
+                        ))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.selected = id;
+                            cx.notify()
+                        })),
+                );
+            }
+            let mut asm = String::new();
+            let mut ir = String::new();
+            for i in &f.code {
+                asm += &format!("{:08x}   {}\n", i.ip, i.asm);
+                ir += &format!("{:x}  {} → {:x?}\n", i.ip, i.op, i.successors);
+            }
+            let draft = p
+                .data
+                .drafts
+                .iter()
+                .rev()
+                .find(|d| d.address == f.address)
+                .map(|d| {
+                    format!(
+                        "{}\n{}\n{}\n{}",
+                        d.model,
+                        d.summary,
+                        d.source,
+                        format_args!("{}  Cost (USD): {:?}", d.usage, d.estimated_usd)
+                    )
+                })
+                .unwrap_or_else(|| {
+                    "No draft. Reconstruct sends selected context to OpenAI.".into()
+                });
+            main = main
+                .child(graph)
+                .child(
+                    row()
+                        .flex_1()
+                        .min_h_0()
+                        .child(pane("ASSEMBLY", asm))
+                        .child(pane("MACHINE IR   /   CFG", ir)),
+                )
+                .child(
+                    row()
+                        .flex_1()
+                        .min_h_0()
+                        .child(pane(
+                            "PSEUDOCODE",
+                            native::lift(f).unwrap_or_else(|e| format!("Unavailable • {e}")),
+                        ))
+                        .child(pane("OPENAI   /   REVIEW ONLY", draft)),
+                );
+        }
+        root.child(row().flex_1().min_h_0().child(list).child(main))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(button("Model", cx))
+                    .child(format!("{} / {}", c.model, c.effort))
+                    .child(button("Reconstruct", cx))
+                    .child(button("Optimize", cx))
+                    .child(if c.optimize { "-O3" } else { "-O0" })
+                    .child(button("Validate", cx))
+                    .child("Compile + compare + benchmark   •   ELF arithmetic leaves only"),
+            )
+            .child(caption(
+                p.data
+                    .reports
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| "No validation runs".into()),
+            ))
+            .child(
+                div().text_xs().child(
+                    self.logs
+                        .iter()
+                        .rev()
+                        .take(4)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("   /   "),
+                ),
+            )
+    }
+}
+fn main() {
+    Application::new().run(|cx| {
+        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            |window, cx| {
+                window.set_window_title("Omskap");
+                cx.new(|cx| {
+                    let mut desk = Desk::default();
+                    if std::env::args_os().nth(1).is_some() {
+                        desk.run("Restore", cx);
+                    }
+                    cx.notify();
+                    desk
+                })
+            },
+        )
+        .unwrap();
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
