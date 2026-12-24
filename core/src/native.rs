@@ -4,7 +4,7 @@ use crate::{leaf::Leaf, program::Program};
 use std::process::Command;
 
 #[derive(Debug)]
-pub struct Rejected(String);
+pub struct Rejected(pub(crate) String);
 impl std::fmt::Display for Rejected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -32,7 +32,7 @@ pub fn last_report(p: &Project, address: u64) -> Option<&str> {
     p.data.reports.get(run.report_index).map(String::as_str)
 }
 
-fn tuning(cpu: &str) -> Result<(&'static str, &'static str)> {
+pub(crate) fn tuning(cpu: &str) -> Result<(&'static str, &'static str)> {
     match cpu {
         "Intel Meteor Lake" => Ok(("-mtune=alderlake", "hybrid")),
         "Generic x86-64" => Ok(("-mtune=generic", "generic")),
@@ -223,7 +223,7 @@ fn link_runner(build: &std::path::Path, destination: &std::path::Path, buffer: b
     );
     publish_runner(build, destination)
 }
-fn publish_runner(build: &Path, destination: &Path) -> Result<()> {
+pub(crate) fn publish_runner(build: &Path, destination: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mut artifact =
         tempfile::NamedTempFile::new_in(destination.parent().context("Missing output directory")?)?;

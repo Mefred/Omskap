@@ -3,7 +3,8 @@ import json
 import struct
 import sys
 from unicorn import (Uc, UC_ARCH_X86, UC_MODE_64, UC_PROT_READ, UC_PROT_EXEC,
-                     UC_PROT_WRITE, UC_HOOK_CODE, UC_HOOK_INSN, UC_HOOK_INTR)
+                     UC_PROT_WRITE, UC_HOOK_CODE, UC_HOOK_INSN, UC_HOOK_INTR,
+                     UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE)
 from unicorn.x86_const import (UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RDX,
                                UC_X86_REG_RCX, UC_X86_REG_R8, UC_X86_REG_R9,
                                UC_X86_REG_RAX, UC_X86_REG_RSP, UC_X86_REG_RIP,
@@ -42,6 +43,10 @@ def forbidden(*_):
 for insn in (UC_X86_INS_SYSCALL, UC_X86_INS_SYSENTER):
     cpu.hook_add(UC_HOOK_INSN, forbidden, None, 1, 0, insn)
 cpu.hook_add(UC_HOOK_INTR, forbidden)
+def check_buffer(uc, access, address, size, value, user):
+    if address + size > DATA + 256:
+        raise ValueError("Access beyond test buffer")
+cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, check_buffer, None, DATA, DATA+4095)
 path = []
 def record(uc, ip, size, _):
     path.append(ip)
@@ -60,8 +65,6 @@ for case in request["cases"]:
     cpu.emu_start(request["entry"], STOP, timeout=500000, count=50000)
     if cpu.reg_read(UC_X86_REG_RIP) != STOP or cpu.reg_read(UC_X86_REG_RSP) != SP+8:
         raise ValueError("Probe failed to return with balanced stack within budget")
-    if any(cpu.mem_read(DATA+256, 4096-256)):
-        raise ValueError("Write beyond test buffer")
     results.append({"result": cpu.reg_read(UC_X86_REG_RAX),
                     "words": struct.unpack("<64I", cpu.mem_read(DATA, 256))})
 json.dump({"path": path, "results": results}, sys.stdout)

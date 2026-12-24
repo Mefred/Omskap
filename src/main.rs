@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 use omskap_core::{Project, ai, native};
 use std::{
@@ -100,7 +101,7 @@ impl Desk {
                             }
                             _ => previous.context("Create or open a project first")?,
                         };
-                        if action == "Trace" {
+                        if matches!(action, "Trace" | "SSA export") {
                             let input = dialog(&[
                                 "--entry",
                                 "--text=Up to 6 integers, @ for a buffer. Add : then up to 64 words.",
@@ -108,6 +109,21 @@ impl Desk {
                                 "1 2 3",
                             ])?;
                             let case = omskap_core::probe::Case::parse(&input)?;
+                            if action == "SSA export" {
+                                let _ = tx.send(Event::Progress(
+                                    "Compiling SSA and comparing with Unicorn".into(),
+                                ));
+                                let msg = match omskap_core::ssa::backend::export(
+                                    Arc::make_mut(&mut project),
+                                    addr,
+                                    &case,
+                                ) {
+                                    Ok(msg) => msg,
+                                    Err(e) if e.is::<native::Rejected>() => e.to_string(),
+                                    Err(e) => return Err(e),
+                                };
+                                return Ok((project, msg));
+                            }
                             let report = omskap_core::probe::trace(&project, addr, &case)?;
                             let _ = tx.send(Event::Detail(addr, report));
                             return Ok((project, "Trace saved • Discover to merge edges".into()));
@@ -574,6 +590,7 @@ impl Render for Desk {
                 ))
                 .flex_wrap()
                 .child(button("Trace", cx))
+                .when(c.format == "Elf", |r| r.child(button("SSA export", cx)))
                 .child(caption(format!("BLOCKS   {}", blocks.len())))
                 .child(block_link("All".into(), None, cx));
             if let Some(block) = blocks
@@ -672,7 +689,7 @@ impl Render for Desk {
                                 }
                                 Err(e) => match (&self.startup,entry){
                                     (Some(Ok(code)),true)=>code.clone(),
-                                    (Some(Err(reason)),true)=>format!("Program unavailable • {reason}\n\nFunction unavailable • {e:#}"),
+                                    (Some(Err(reason)),true)=>format!("Program unavailable • {reason}\n\nBasic export unavailable • {e:#}"),
                                     _=>format!("Unavailable • {e:#}"),
                                 },
                             },
@@ -708,7 +725,9 @@ impl Render for Desk {
                                 "1 input • compare return"
                             })
                     } else {
-                        row().child("Build unavailable • select a supported Linux ELF function")
+                        row().child(
+                            "Basic export unavailable • SSA export checks ELF support separately",
+                        )
                     }),
             )
             .child(caption(

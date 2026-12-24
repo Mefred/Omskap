@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 mod analysis;
+pub mod backend;
 mod x86;
 
 pub type Id = usize;

@@ -13,3 +13,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo build --locked --workspace
       - run: cargo test --locked --workspace
+      - run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -r requirements-trace.txt
+          OMSKAP_PYTHON="$PWD/.venv/bin/python" cargo test --locked --workspace -- --ignored

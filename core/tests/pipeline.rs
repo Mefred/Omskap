@@ -660,5 +660,95 @@ fn observed_indirect_edges_extend_the_persistent_graph() -> Result<()> {
     let p = Project::open(p.dir)?;
     assert_eq!(p.data.functions[&entry].calls.len(), 2);
     assert_eq!(p.data.functions.len(), 3);
+    let mut p = p;
+    omskap_core::ssa::backend::export(&mut p, entry, &Case::default())?;
+    Ok(())
+}
+
+fn loops(entry: &str, level: &str) -> Result<(tempfile::TempDir, Project)> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("input");
+    assert!(
+        Command::new("gcc")
+            .args([
+                level,
+                "-fno-stack-protector",
+                "-fcf-protection=none",
+                "-fno-tree-vectorize",
+                "-nostdlib",
+                "-static",
+                "-s"
+            ])
+            .arg(format!("-Wl,-e,{entry}"))
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/loops.c"))
+            .arg("-o")
+            .arg(&input)
+            .status()?
+            .success()
+    );
+    let mut p = Project::create(dir.path().join("project"), &input)?;
+    p.discover(|_, _| true)?;
+    Ok((dir, p))
+}
+
+#[test]
+fn ssa_generates_complete_units_from_stripped_gcc_loops() -> Result<()> {
+    for level in ["-O0", "-O2"] {
+        for entry in ["accumulate", "transform"] {
+            let (_dir, p) = loops(entry, level)?;
+            let code = omskap_core::ssa::backend::source(&p, p.config.entry)?;
+            assert!(code.contains("switch(pc)"));
+            assert!(code.contains("store(v"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires requirements-trace.txt"]
+fn ssa_static_exports_execute_calls_frames_and_indexed_updates() -> Result<()> {
+    use omskap_core::{probe::Case, ssa::backend};
+    for level in ["-O0", "-O2"] {
+        for (name, input, expected) in [
+            ("accumulate", "10 5 9", "4289532302"),
+            ("transform", "@ 4 1 : 3 2 9 8", "45 2 10 5 28"),
+        ] {
+            let (_dir, mut p) = loops(name, level)?;
+            let entry = p.config.entry;
+            backend::export(&mut p, entry, &Case::parse(input)?)?;
+            let p = Project::open(p.dir)?;
+            let path = p
+                .dir
+                .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+            fs::remove_file(p.dir.join("input.bin"))?;
+            let output = Command::new(path).args(input.split_whitespace()).output()?;
+            assert!(output.status.success());
+            assert_eq!(String::from_utf8(output.stdout)?.trim(), expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires requirements-trace.txt"]
+fn failed_probe_keeps_previous_ssa_artifact_and_records_failure() -> Result<()> {
+    use omskap_core::{probe::Case, ssa::backend};
+    let (_dir, mut p) = loops("transform", "-O2")?;
+    let entry = p.config.entry;
+    backend::export(&mut p, entry, &Case::parse("@ 4 1")?)?;
+    let path = p
+        .dir
+        .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+    let before = fs::read(&path)?;
+    let error = backend::export(&mut p, entry, &Case::parse("0x100000fc 2 1")?).unwrap_err();
+    assert!(error.is::<native::Rejected>(), "{error:#}");
+    let p = Project::open(p.dir)?;
+    assert!(p.data.runs.last().unwrap().artifact.is_none());
+    assert!(
+        native::last_report(&p, entry)
+            .unwrap()
+            .contains("beyond test buffer")
+    );
+    assert_eq!(before, fs::read(path)?);
     Ok(())
 }
