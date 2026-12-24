@@ -277,3 +277,33 @@ fn standalone_elf_has_no_interpreter_and_runs_without_project() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn build_history_is_scoped_to_leaf_and_profile() -> Result<()> {
+    let (_dir, mut p) = fixture(false);
+    p.discover(|_, _| true)?;
+    let leaves: Vec<_> = p
+        .data
+        .functions
+        .values()
+        .filter(|f| native::eligible(&p.config, f))
+        .map(|f| f.address)
+        .collect();
+    assert_eq!(leaves.len(), 1);
+    let addr = leaves[0];
+    let report = native::validate(&mut p, addr)?;
+    let mut p = Project::open(p.dir)?;
+    assert_eq!(native::last_report(&p, addr), Some(report.as_str()));
+    assert!(native::last_report(&p, p.config.entry).is_none());
+    p.config.optimize = false;
+    assert!(native::last_report(&p, addr).is_none());
+    p.config.optimize = true;
+    p.config.cpu = "Generic x86-64".into();
+    assert!(native::last_report(&p, addr).is_none());
+    assert!(
+        p.dir
+            .join(p.data.runs[0].artifact.as_ref().unwrap())
+            .exists()
+    );
+    Ok(())
+}

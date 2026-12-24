@@ -70,6 +70,8 @@ impl Function {
 pub struct Analysis {
     pub functions: BTreeMap<u64, Function>,
     pub reports: Vec<String>,
+    #[serde(default)]
+    pub runs: Vec<native::Run>,
     pub drafts: Vec<ai::Draft>,
 }
 #[derive(Clone)]

@@ -23,6 +23,7 @@ From the checkout, use a fresh project path each time.
 cc -nostdlib -static -s fixtures/tiny.S -o /tmp/tiny
 target/debug/omskap-core new /tmp/demo /tmp/tiny
 target/debug/omskap-core list /tmp/demo
+target/debug/omskap-core leaves /tmp/demo
 target/debug/omskap-core scan /tmp/demo
 target/debug/omskap-core cfg /tmp/demo 401013 > /tmp/branch.dot
 target/debug/omskap-core show /tmp/demo 401020
@@ -42,6 +43,8 @@ target/debug/omskap-core new /tmp/score-project /tmp/score
 ```
 
 ### Export one supported function
+
+Use **Leaves only** or the CLI leaves command to list candidates matching the active ABI and arithmetic subset. Selection is a preflight check. Validation also verifies the bytes against the project input. The footer shows the latest recorded comparison for the selected address, CPU, target and optimization level. Earlier project snapshots retain their text reports but need a new validation to populate this view.
 
 **Export** rebuilds and compares the selected leaf, then statically links the exact passing object with a small decimal command-line adapter. The host needs static libc development files (libc6-dev on Debian). The executable is saved alongside project.toml. Its filename contains the address, tuning profile and optimization level. Repeating export with the same settings replaces that file on success. Move it to another Linux x86-64 machine without the input, project or Rust runtime.
 

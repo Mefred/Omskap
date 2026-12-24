@@ -3,6 +3,42 @@ use super::*;
 use crate::leaf::Leaf;
 use std::process::Command;
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Run {
+    pub address: u64,
+    pub cpu: String,
+    pub target: String,
+    pub optimized: bool,
+    pub artifact: Option<String>,
+    pub report_index: usize,
+}
+
+pub fn last_report(p: &Project, address: u64) -> Option<&str> {
+    let run = p.data.runs.iter().rev().find(|r| {
+        r.address == address
+            && r.cpu == p.config.cpu
+            && r.target == p.config.target
+            && r.optimized == p.config.optimize
+    })?;
+    p.data.reports.get(run.report_index).map(String::as_str)
+}
+
+fn tuning(cpu: &str) -> Result<(&'static str, &'static str)> {
+    match cpu {
+        "Intel Meteor Lake" => Ok(("-mtune=alderlake", "hybrid")),
+        "Generic x86-64" => Ok(("-mtune=generic", "generic")),
+        _ => anyhow::bail!("Unsupported CPU profile"),
+    }
+}
+
+/// Shape and ABI eligibility only. Validation still checks the input bytes.
+pub fn eligible(config: &Config, f: &Function) -> bool {
+    config.format == "Elf"
+        && config.target == "Linux x86-64"
+        && tuning(&config.cpu).is_ok()
+        && Leaf::decode(f).is_ok()
+}
+
 pub fn lift(f: &Function) -> Result<String> {
     Ok(Leaf::decode(f)?.emit())
 }
@@ -78,11 +114,7 @@ int main(void){{
         ),
     )?;
     let level = if p.config.optimize { "-O3" } else { "-O0" };
-    let (tune, profile) = match p.config.cpu.as_str() {
-        "Intel Meteor Lake" => ("-mtune=alderlake", "hybrid"),
-        "Generic x86-64" => ("-mtune=generic", "generic"),
-        _ => anyhow::bail!("Unsupported CPU profile"),
-    };
+    let (tune, profile) = tuning(&p.config.cpu)?;
     for args in [
         vec![level, tune, "-c", "leaf.c", "-o", "leaf.o"],
         vec!["-O2", "check.c", "leaf.o", "-o", "check"],
@@ -96,6 +128,7 @@ int main(void){{
     }
     let out = Command::new(dir.join("check")).output()?;
     let stem = format!("leaf-{address:x}-{profile}{level}");
+    let mut artifact = None;
     let report = if out.status.success() {
         let name = if standalone {
             link_runner(dir, &p.dir.join(&stem))?;
@@ -105,6 +138,7 @@ int main(void){{
             atomic(&p.dir.join(&name), &fs::read(dir.join("leaf.o"))?)?;
             name
         };
+        artifact = Some(name.clone());
         format!(
             "{name} passed 65536 inputs | {steps} | {}",
             String::from_utf8_lossy(&out.stdout)
@@ -112,6 +146,14 @@ int main(void){{
     } else {
         format!("{address:x} rejected")
     };
+    p.data.runs.push(Run {
+        address,
+        cpu: p.config.cpu.clone(),
+        target: p.config.target.clone(),
+        optimized: p.config.optimize,
+        artifact,
+        report_index: p.data.reports.len(),
+    });
     p.data.reports.push(report.clone());
     p.save()?;
     ensure!(out.status.success(), "{report}");

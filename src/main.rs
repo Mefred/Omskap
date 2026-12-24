@@ -18,6 +18,7 @@ struct Desk {
     selected: u64,
     block: Option<u64>,
     query: String,
+    leaves: bool,
     logs: Vec<String>,
     busy: bool,
     control: Arc<AtomicU8>,
@@ -37,6 +38,10 @@ fn dialog(args: &[&str]) -> Result<String> {
 impl Desk {
     fn run(&mut self, action: &'static str, cx: &mut Context<Self>) {
         match action {
+            "Leaves only" | "Show all" => {
+                self.leaves = !self.leaves;
+                self.page = 0;
+            }
             "Pause" => self.control.store(1, Relaxed),
             "Resume" => self.control.store(0, Relaxed),
             "Cancel" => self.control.store(2, Relaxed),
@@ -187,6 +192,7 @@ impl Desk {
                                                         "Open" | "Restore" | "New project"
                                                     ) {
                                                         s.query.clear();
+                                                        s.leaves = false;
                                                         s.block = None;
                                                         s.selected = p.config.entry;
                                                         s.page = 0;
@@ -350,12 +356,21 @@ impl Render for Desk {
                     .child(caption(format!("FUNCTIONS   {}", p.data.functions.len())))
                     .child(button("Search", cx)),
             )
+            .child(button(
+                if self.leaves {
+                    "Show all"
+                } else {
+                    "Leaves only"
+                },
+                cx,
+            ))
             .child(self.query.clone());
         let mut items = col().id("functions").overflow_y_scroll().flex_1();
         let matches: Vec<_> = p
             .data
             .functions
             .values()
+            .filter(|f| !self.leaves || native::eligible(c, f))
             .filter(|f| {
                 self.query.is_empty()
                     || f.sources()
@@ -364,6 +379,9 @@ impl Render for Desk {
                     || format!("{:x}", f.address).contains(&self.query)
             })
             .collect();
+        if matches.is_empty() {
+            items = items.child("No matching functions");
+        }
         for f in matches.iter().skip(self.page * 100).take(100) {
             let id = f.address;
             items = items.child(
@@ -390,7 +408,13 @@ impl Render for Desk {
                         "{id:x}   {} B   {} calls   {}",
                         f.size(),
                         f.calls.len(),
-                        if f.incomplete { "partial" } else { "decoded" }
+                        if native::eligible(c, f) {
+                            "leaf"
+                        } else if f.incomplete {
+                            "partial"
+                        } else {
+                            "decoded"
+                        }
                     )))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.block = None;
@@ -456,7 +480,7 @@ impl Render for Desk {
             let blocks = f.blocks();
             let mut flow = row()
                 .flex_wrap()
-                .child(caption(format!("{} BLOCKS", blocks.len())))
+                .child(caption(format!("BLOCKS   {}", blocks.len())))
                 .child(block_link("All".into(), None, cx));
             if let Some(block) = blocks
                 .iter()
@@ -557,16 +581,24 @@ impl Render for Desk {
                     .child(button("Reconstruct", cx))
                     .child(button("Optimize", cx))
                     .child(if c.optimize { "-O3" } else { "-O0" })
-                    .child(button("Validate", cx))
-                    .child(button("Export", cx))
-                    .child("Linux ELF arithmetic leaves only"),
+                    .child(
+                        if p.data
+                            .functions
+                            .get(&self.selected)
+                            .is_some_and(|f| native::eligible(c, f))
+                        {
+                            row()
+                                .child(button("Validate", cx))
+                                .child(button("Export", cx))
+                        } else {
+                            row().child("Build unavailable • select a supported Linux ELF leaf")
+                        },
+                    ),
             )
             .child(caption(
-                p.data
-                    .reports
-                    .last()
-                    .cloned()
-                    .unwrap_or_else(|| "No validation runs".into()),
+                native::last_report(p, self.selected)
+                    .unwrap_or("No recorded validation for this function and profile")
+                    .to_owned(),
             ))
             .child(
                 div().text_xs().child(

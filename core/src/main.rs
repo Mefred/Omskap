@@ -2,9 +2,9 @@ use anyhow::{Context, Result};
 use omskap_core::*;
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let cmd = args
-        .next()
-        .context("new DIR FILE | scan DIR | list DIR | show/cfg/validate/export/ai DIR HEX")?;
+    let cmd = args.next().context(
+        "new DIR FILE | scan DIR | list DIR | leaves DIR | show/cfg/validate/export/ai DIR HEX",
+    )?;
     let dir = args.next().context("Missing project directory")?.into();
     let mut p = if cmd == "new" {
         Project::create(
@@ -34,7 +34,7 @@ fn main() -> Result<()> {
     println!("{:?}", p.config);
     match cmd.as_str() {
         "new" | "scan" => p.discover(|_, _| true)?,
-        "list" => (),
+        "list" | "leaves" => (),
         "show" | "validate" | "export" | "ai" => {
             let addr = u64::from_str_radix(
                 args.next()
@@ -58,6 +58,9 @@ fn main() -> Result<()> {
         _ => anyhow::bail!("Unknown command"),
     }
     for f in p.data.functions.values() {
+        if cmd == "leaves" && !native::eligible(&p.config, f) {
+            continue;
+        }
         println!(
             "{:x} {} {} B {} calls {:x?}",
             f.address,
