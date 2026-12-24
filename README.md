@@ -65,6 +65,8 @@ The scalar adapter accepts one unsigned decimal integer from 0 through 429496729
 
 ### Validate memory updates
 
+![GPUI showing the four-word ABI and successful static export](docs/buffer.png)
+
 For straight-line functions that start by loading a 32-bit word from RDI, the lifter can infer a four-word mutable buffer. This is a supported calling convention for testing, not a recovered C type guarantee. Only fixed, aligned offsets 0, 4, 8 and 12 are allowed. The pointer cannot be reassigned. Supported memory forms use MOV, ADD, SUB and XOR with register operands. Indexed access, wider loads, pointer arithmetic, nested calls and conditional paths are excluded for this ABI.
 
 ```sh

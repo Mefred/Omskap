@@ -266,6 +266,22 @@ impl Program {
         self.units.insert(address, unit);
         Ok(())
     }
+    pub fn signature(&self) -> &'static str {
+        if self.is_buffer() {
+            "uint32_t recovered(uint32_t words[4])"
+        } else {
+            "uint32_t recovered(uint32_t x)"
+        }
+    }
+
+    pub fn preview(&self, optimize: bool) -> String {
+        format!(
+            "{} {{\n{}\n}}",
+            self.signature(),
+            indent(&self.body(optimize))
+        )
+    }
+
     pub fn body(&self, optimize: bool) -> String {
         self.units[&self.root].body(optimize)
     }
@@ -302,30 +318,16 @@ impl Program {
     }
     pub fn source(&self, optimize: bool) -> String {
         let mut text = String::from("#include <stdint.h>\n");
-        if self.is_buffer() {
-            writeln!(
-                text,
-                "uint32_t recovered(uint32_t words[4]) {{\n{}\n}}",
-                indent(&self.body(optimize))
-            )
-            .unwrap();
-            return text;
-        }
         for &ip in self.units.keys().filter(|&&ip| ip != self.root) {
             writeln!(text, "static uint32_t fn_{ip:x}(uint32_t);").unwrap();
         }
         for (&ip, unit) in &self.units {
             let decl = if ip == self.root {
-                "uint32_t recovered".into()
+                self.signature().to_owned()
             } else {
-                format!("static uint32_t fn_{ip:x}")
+                format!("static uint32_t fn_{ip:x}(uint32_t x)")
             };
-            writeln!(
-                text,
-                "{decl}(uint32_t x) {{\n{}\n}}",
-                indent(&unit.body(optimize))
-            )
-            .unwrap();
+            writeln!(text, "{decl} {{\n{}\n}}", indent(&unit.body(optimize))).unwrap();
         }
         text
     }

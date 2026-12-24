@@ -122,7 +122,7 @@ pub fn reconstruct(
     let context = json!({
         "platform":c.source,"address":address,"neighbors":neighbors,
         "instructions":f.code.iter().take(128).collect::<Vec<_>>(),
-        "partial":f.incomplete||f.code.len()>128,"lift":program::Program::decode(p,address).ok().map(|graph|graph.body(false))
+        "partial":f.incomplete||f.code.len()>128,"lift":program::Program::decode(p,address).ok().map(|graph|graph.preview(false))
     });
     let mut req = json!({
         "model":c.model,"store":false,"stream":true,"max_output_tokens":c.output_tokens,

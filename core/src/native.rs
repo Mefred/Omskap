@@ -108,8 +108,13 @@ fn compile_with(
     };
     let program = preflight(p, startup.as_ref().map_or(address, |s| s.root))?;
     let steps = format!(
-        "{} functions | {} → {} steps",
+        "{} {} | {} → {} steps",
         program.count(),
+        if program.count() == 1 {
+            "function"
+        } else {
+            "functions"
+        },
         program.steps(false),
         program.steps(p.config.optimize)
     );
@@ -278,8 +283,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn equal_returns_do_not_hide_a_wrong_store() -> Result<()> {
+    fn compiler_project(entry: &str) -> Result<(tempfile::TempDir, Project)> {
         let dir = tempfile::tempdir()?;
         let input = dir.path().join("update");
         ensure!(
@@ -290,7 +294,7 @@ mod tests {
                     "-nostdlib",
                     "-static",
                     "-s",
-                    "-Wl,-e,update",
+                    &format!("-Wl,-e,{entry}"),
                     concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/scalars.c"),
                     "-o"
                 ])
@@ -301,6 +305,31 @@ mod tests {
         );
         let mut p = Project::create(dir.path().join("project"), &input)?;
         p.discover(|_, _| true)?;
+        Ok((dir, p))
+    }
+
+    #[test]
+    fn rare_equality_is_exercised_before_random_inputs() -> Result<()> {
+        let (_dir, mut p) = compiler_project("select_score")?;
+        let entry = p.config.entry;
+        let error = compile_with(&mut p, entry, Output::Object, |graph, optimize| {
+            graph
+                .source(optimize)
+                .replacen("{", "{\n    if (x == 123456789u) return 0u;", 1)
+        })
+        .unwrap_err();
+        assert!(error.is::<Rejected>(), "{error:#}");
+        assert!(
+            error
+                .to_string()
+                .contains("input 123456789 | original 31 | rebuilt 0")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn equal_returns_do_not_hide_a_wrong_store() -> Result<()> {
+        let (_dir, mut p) = compiler_project("update")?;
         let entry = p.config.entry;
         let error = compile_with(&mut p, entry, Output::Adapter, |graph, optimize| {
             graph

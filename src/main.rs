@@ -2,7 +2,7 @@ use anyhow::{Result, ensure};
 use gpui::*;
 use omskap_core::{Project, ai, native};
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     process::Command,
     sync::{
         Arc,
@@ -19,7 +19,7 @@ struct Desk {
     selected: u64,
     block: Option<u64>,
     query: String,
-    buildable: BTreeSet<u64>,
+    buildable: BTreeMap<u64, &'static str>,
     startup: Option<Result<String, String>>,
     filter_buildable: bool,
     logs: Vec<String>,
@@ -32,7 +32,7 @@ enum Event {
     Progress(String),
     Done(Result<(Arc<Project>, String)>),
     Search(String),
-    Candidates(BTreeSet<u64>, Result<String, String>),
+    Candidates(BTreeMap<u64, &'static str>, Result<String, String>),
 }
 fn dialog(args: &[&str]) -> Result<String> {
     let out = Command::new("zenity").args(args).output()?;
@@ -190,16 +190,26 @@ impl Desk {
                             "Open" | "Restore" | "New project" | "Discover" | "Target"
                         )
                     {
-                        let mut candidates: BTreeSet<u64> = p
+                        let mut candidates: BTreeMap<u64, &'static str> = p
                             .data
                             .functions
                             .keys()
                             .copied()
-                            .filter(|&ip| native::preflight(p, ip).is_ok())
+                            .filter_map(|ip| {
+                                let graph = native::preflight(p, ip).ok()?;
+                                let label = if graph.is_buffer() {
+                                    "buffer"
+                                } else if graph.count() > 1 {
+                                    "graph"
+                                } else {
+                                    "scalar"
+                                };
+                                Some((ip, label))
+                            })
                             .collect();
                         let startup = native::startup_preview(p).map_err(|e| format!("{e:#}"));
                         if startup.is_ok() {
-                            candidates.insert(p.config.entry);
+                            candidates.insert(p.config.entry, "entry");
                         }
                         let _ = tx.send(Event::Candidates(candidates, startup));
                     }
@@ -413,7 +423,7 @@ impl Render for Desk {
             .data
             .functions
             .values()
-            .filter(|f| !self.filter_buildable || self.buildable.contains(&f.address))
+            .filter(|f| !self.filter_buildable || self.buildable.contains_key(&f.address))
             .filter(|f| {
                 self.query.is_empty()
                     || f.sources()
@@ -448,11 +458,11 @@ impl Render for Desk {
                             .child(f.provenance()),
                     )
                     .child(caption(format!(
-                        "{id:x}   {} B   {} calls   {}",
+                        "{id:x}   {} B   calls {}   {}",
                         f.size(),
                         f.calls.len(),
-                        if self.buildable.contains(&f.address) {
-                            "ready"
+                        if let Some(label) = self.buildable.get(&f.address) {
+                            *label
                         } else if f.incomplete {
                             "partial"
                         } else {
@@ -604,11 +614,11 @@ impl Render for Desk {
                             "PSEUDOCODE",
                             match native::preflight(p, f.address) {
                                 Ok(graph) => {
-                                    let mut body = graph.body(false);
-                                    if c.optimize && graph.body(true) != body {
+                                    let mut body = graph.preview(false);
+                                    if c.optimize && graph.preview(true) != body {
                                         body += &format!(
                                             "\n\nProposed after folding • validate to publish\n{}",
-                                            graph.body(true)
+                                            graph.preview(true)
                                         );
                                     }
                                     if graph.count() > 1 {
@@ -646,11 +656,16 @@ impl Render for Desk {
                         .data
                         .functions
                         .get(&self.selected)
-                        .is_some_and(|f| self.buildable.contains(&f.address))
+                        .is_some_and(|f| self.buildable.contains_key(&f.address))
                     {
                         row()
                             .child(button("Validate", cx))
                             .child(button("Export", cx))
+                            .child(if self.buildable.get(&self.selected) == Some(&"buffer") {
+                                "4 inputs • compare return + 16 bytes"
+                            } else {
+                                "1 input • compare return"
+                            })
                     } else {
                         row().child("Build unavailable • select a supported Linux ELF function")
                     }),

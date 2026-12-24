@@ -72,7 +72,16 @@ fn main() -> Result<()> {
             println!("{:x} {} program entry (rebuild)", f.address, f.name);
             continue;
         }
-        if cmd == "buildable" && native::preflight(&p, f.address).is_err() {
+        if cmd == "buildable" {
+            if let Ok(graph) = native::preflight(&p, f.address) {
+                println!(
+                    "{:x} {} {} | functions {}",
+                    f.address,
+                    f.name,
+                    graph.signature(),
+                    graph.count()
+                );
+            }
             continue;
         }
         if cmd == "leaves" && !native::eligible(&p.config, f) {
