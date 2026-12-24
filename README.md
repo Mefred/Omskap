@@ -1,6 +1,6 @@
 # Omskap
 
-An experimental Linux x86-64 workbench for inspecting PE and ELF files and recompiling small integer functions. The GPUI app and CLI use the same Rust analysis library. No API key is needed for discovery, compilation or tests.
+An experimental Linux x86-64 workbench for inspecting PE and ELF files and recompiling bounded integer call graphs and a narrow class of freestanding programs. The GPUI app and CLI use the same Rust analysis library. No API key is needed for discovery, compilation or tests.
 ![GPUI inspecting the stripped arithmetic fixture](docs/workbench.png)
 
 ## Run
@@ -25,6 +25,8 @@ target/debug/omskap-core new /tmp/demo /tmp/tiny
 target/debug/omskap-core list /tmp/demo
 target/debug/omskap-core buildable /tmp/demo
 target/debug/omskap-core scan /tmp/demo
+target/debug/omskap-core rebuild /tmp/demo
+/tmp/demo/program-401000-hybrid-O3 || test "$?" -eq 34
 target/debug/omskap-core cfg /tmp/demo 401013 > /tmp/branch.dot
 target/debug/omskap-core source /tmp/demo 401013 > /tmp/recovered.c
 target/debug/omskap-core show /tmp/demo 401020
@@ -36,7 +38,7 @@ target/debug/omskap-core export /tmp/demo 401020
 target/debug/omskap /tmp/demo
 ```
 
-Use the last address printed by list if your linker chooses a different base. The three stripped functions are the entry point, a branch with two returns and an arithmetic leaf computing 3x + 7 modulo 2³². Both the branch and leaf support function export. The PE test links the same bytes into a Windows container exclusively for static parsing.
+Adjust addresses to match list if your linker chooses a different base. The three stripped functions are the entry point, a branch with two returns and an arithmetic leaf computing 3x + 7 modulo 2³². Both the branch and leaf support function export. The PE test links the same bytes into a Windows container exclusively for static parsing.
 
 The test suite also builds a stripped C function using the host compiler. To inspect its generated instructions, run
 
@@ -44,6 +46,14 @@ The test suite also builds a stripped C function using the host compiler. To ins
 cc -O2 -nostdlib -static -s -fcf-protection=none -Wl,-e,score fixtures/score.c -o /tmp/score
 target/debug/omskap-core new /tmp/score-project /tmp/score
 ```
+
+### Rebuild the fixture as a program
+
+Select the entry address and click **Rebuild program**. For tiny.S the output takes no input, prints nothing and exits with code 34. **Export** on a supported function instead produces a decimal command-line adapter.
+
+The rebuild path in core/src/process.rs accepts only static x86-64 Linux ET_EXEC files with one nonwritable executable segment starting at entry. Startup must load an immediate into EDI, call the function at entry + 19, move EAX into EDI, load syscall 60 and execute syscall. The verified function graph must cover the remaining segment contiguously. Dynamic loading, TLS, general I/O and other startup sequences are unsupported.
+
+The rebuilt graph undergoes 65,536 input comparisons. A separate process test compares exit code, stdout and stderr with a freshly linked reference containing only the checked startup and graph bytes. The application never launches the imported file. The integration suite additionally runs the repository's own trusted fixture directly. Publication requires both checks to pass.
 
 ### Export one supported function
 

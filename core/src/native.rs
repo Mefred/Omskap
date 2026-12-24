@@ -60,6 +60,14 @@ pub fn export(p: &mut Project, address: u64) -> Result<String> {
     compile(p, address, Output::Adapter)
 }
 
+pub fn startup_preview(p: &Project) -> Result<String> {
+    let startup = crate::process::Startup::inspect(p, &p.input()?)?;
+    Ok(format!(
+        "uint32_t status = fn_{:x}({}u);\nexit(status & 255u);",
+        startup.root, startup.argument
+    ))
+}
+
 pub fn rebuild(p: &mut Project) -> Result<String> {
     compile(p, p.config.entry, Output::Process)
 }

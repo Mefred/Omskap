@@ -20,6 +20,7 @@ struct Desk {
     block: Option<u64>,
     query: String,
     buildable: BTreeSet<u64>,
+    startup: Option<Result<String, String>>,
     filter_buildable: bool,
     logs: Vec<String>,
     busy: bool,
@@ -31,7 +32,7 @@ enum Event {
     Progress(String),
     Done(Result<(Arc<Project>, String)>),
     Search(String),
-    Candidates(BTreeSet<u64>),
+    Candidates(BTreeSet<u64>, Result<String, String>),
 }
 fn dialog(args: &[&str]) -> Result<String> {
     let out = Command::new("zenity").args(args).output()?;
@@ -121,6 +122,10 @@ impl Desk {
                                 p.save()?;
                                 msg = "Saved".into()
                             }
+                            "Rebuild program" => {
+                                native::rebuild(p)?;
+                                msg = "Program rebuilt • exit and output match".into();
+                            }
                             "Export" => {
                                 native::export(p, addr)?;
                                 msg = "Static executable saved in project".into();
@@ -177,14 +182,18 @@ impl Desk {
                             "Open" | "Restore" | "New project" | "Discover" | "Target"
                         )
                     {
-                        let candidates = p
+                        let mut candidates: BTreeSet<u64> = p
                             .data
                             .functions
                             .keys()
                             .copied()
                             .filter(|&ip| native::preflight(p, ip).is_ok())
                             .collect();
-                        let _ = tx.send(Event::Candidates(candidates));
+                        let startup = native::startup_preview(p).map_err(|e| format!("{e:#}"));
+                        if startup.is_ok() {
+                            candidates.insert(p.config.entry);
+                        }
+                        let _ = tx.send(Event::Candidates(candidates, startup));
                     }
                     let _ = tx.send(Event::Done(result));
                 });
@@ -196,7 +205,8 @@ impl Desk {
                             .update(cx, |s, cx| {
                                 for event in rx.try_iter() {
                                     match event {
-                                        Event::Candidates(set) => {
+                                        Event::Candidates(set, startup) => {
+                                            s.startup = Some(startup);
                                             s.buildable = set;
                                             s.page = 0;
                                         }
@@ -353,6 +363,8 @@ impl Render for Desk {
             );
         };
         let c = &p.config;
+        let entry = self.selected == c.entry;
+        let process = entry && matches!(self.startup, Some(Ok(_)));
         root = root
             .child(
                 row()
@@ -599,7 +611,11 @@ impl Render for Desk {
                                     }
                                     body
                                 }
-                                Err(e) => format!("Unavailable • {e:#}"),
+                                Err(e) => match (&self.startup,entry){
+                                    (Some(Ok(code)),true)=>code.clone(),
+                                    (Some(Err(reason)),true)=>format!("Program unavailable • {reason}\n\nFunction unavailable • {e:#}"),
+                                    _=>format!("Unavailable • {e:#}"),
+                                },
                             },
                         ))
                         .child(pane("OPENAI   /   REVIEW ONLY", draft)),
@@ -614,19 +630,22 @@ impl Render for Desk {
                     .child(button("Reconstruct", cx))
                     .child(button("Optimize", cx))
                     .child(if c.optimize { "-O3" } else { "-O0" })
-                    .child(
-                        if p.data
-                            .functions
-                            .get(&self.selected)
-                            .is_some_and(|f| self.buildable.contains(&f.address))
-                        {
-                            row()
-                                .child(button("Validate", cx))
-                                .child(button("Export", cx))
-                        } else {
-                            row().child("Build unavailable • select a supported Linux ELF function")
-                        },
-                    ),
+                    .child(if process {
+                        row()
+                            .child(button("Rebuild program", cx))
+                            .child("Preserve entry and exit status")
+                    } else if p
+                        .data
+                        .functions
+                        .get(&self.selected)
+                        .is_some_and(|f| self.buildable.contains(&f.address))
+                    {
+                        row()
+                            .child(button("Validate", cx))
+                            .child(button("Export", cx))
+                    } else {
+                        row().child("Build unavailable • select a supported Linux ELF function")
+                    }),
             )
             .child(caption(
                 native::last_report(p, self.selected)
