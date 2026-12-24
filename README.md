@@ -23,18 +23,20 @@ From the checkout, use a fresh project path each time.
 cc -nostdlib -static -s fixtures/tiny.S -o /tmp/tiny
 target/debug/omskap-core new /tmp/demo /tmp/tiny
 target/debug/omskap-core list /tmp/demo
-target/debug/omskap-core leaves /tmp/demo
+target/debug/omskap-core buildable /tmp/demo
 target/debug/omskap-core scan /tmp/demo
 target/debug/omskap-core cfg /tmp/demo 401013 > /tmp/branch.dot
 target/debug/omskap-core source /tmp/demo 401013 > /tmp/recovered.c
 target/debug/omskap-core show /tmp/demo 401020
 target/debug/omskap-core validate /tmp/demo 401020
+target/debug/omskap-core export /tmp/demo 401013
+/tmp/demo/graph-401013-hybrid-O3 0   # prints 0
 target/debug/omskap-core export /tmp/demo 401020
 /tmp/demo/leaf-401020-hybrid-O3 9    # prints 34
 target/debug/omskap /tmp/demo
 ```
 
-Use the last address printed by list if your linker chooses a different base. The three stripped functions are the entry point, a branch with two returns and an arithmetic leaf computing 3x + 7 modulo 2³². Only the leaf is supported for compilation. The PE test links the same bytes into a Windows container exclusively for static parsing.
+Use the last address printed by list if your linker chooses a different base. The three stripped functions are the entry point, a branch with two returns and an arithmetic leaf computing 3x + 7 modulo 2³². Both the branch and leaf support function export. The PE test links the same bytes into a Windows container exclusively for static parsing.
 
 The test suite also builds a stripped C function using the host compiler. To inspect its generated instructions, run
 
@@ -45,11 +47,11 @@ target/debug/omskap-core new /tmp/score-project /tmp/score
 
 ### Export one supported function
 
-Use **Leaves only** or the CLI leaves command to list candidates matching the active ABI and arithmetic subset. Selection is a preflight check. Validation also verifies the bytes against the project input. The footer shows the latest recorded comparison for the selected address, CPU, target and optimization level. Earlier project snapshots retain their text reports but need a new validation to populate this view.
+Use **Buildable only** or the CLI buildable command to list supported functions, including callers. The CLI leaves command restricts the list to arithmetic leaves. Selection is a preflight check. Validation also verifies the bytes against the project input. The footer shows the latest recorded comparison for the selected address, CPU, target and optimization level. Earlier project snapshots retain their text reports but need a new validation to populate this view.
 
-**Export** rebuilds and compares the selected leaf, then statically links the exact passing object with a small decimal command-line adapter. The host needs static libc development files (libc6-dev on Debian). The executable is saved alongside project.toml. Its filename contains the address, tuning profile and optimization level. Repeating export with the same settings replaces that file on success. Move it to another Linux x86-64 machine without the input, project or Rust runtime.
+**Export** rebuilds and compares the selected function and its reachable callees, then statically links the exact passing object with a small decimal command-line adapter. The host needs static libc development files (libc6-dev on Debian). The executable is saved alongside project.toml. Its filename contains the address, tuning profile and optimization level. Repeating export with the same settings replaces that file on success. Move it to another Linux x86-64 machine without the input, project or Rust runtime.
 
-The adapter accepts one unsigned decimal integer from 0 through 4294967295 and prints the unsigned return value. Invalid input exits with code 2. This interface runs only the selected arithmetic function. It does not reproduce the original executable's startup or I/O.
+The adapter accepts one unsigned decimal integer from 0 through 4294967295 and prints the unsigned return value. Invalid input exits with code 2. This interface runs the selected function and its dependencies. It does not reproduce the original executable's startup or I/O.
 
 ### Follow a branch
 
@@ -65,7 +67,8 @@ The CLI cfg command writes Graphviz DOT to standard output. Render the example w
 - **core/src/lib.rs** uses object for executable text sections and symbols, then iced-x86 for recursive traversal. Breadth-first queues deduplicate addresses, starting from entry, defined text symbols, ELF .eh_frame records (via gimli) and PE .pdata runtime function records. Direct near calls enqueue new functions. Conditional jumps explore both paths. Machine IR records instruction addresses, original bytes, opcode IDs, formatted assembly and intraprocedural successors. Calls are separate function edges. Partial indicates a decoding or traversal limit, indirect transfer or unsupported flow such as syscall. Decoded does not guarantee correct boundaries. Tail jumps can merge functions and thunks can count as functions.
 - **Project storage** consists of a portable input.bin copy, project.toml and an analysis.json snapshot keyed by virtual address. SHA-256 is checked on open and before analysis. Individual files are atomically replaced. Discovery checkpoints every 128 new functions and on normal stop. Resume reconstructs queues from existing edges. A crash can lose the latest batch. Use one writer. Large projects incur full snapshot rewrites. Edit TOML with the app closed. max_functions and max_instructions default to 4096 and 2048. Raising the latter requires a new project to revisit truncated bodies.
 - **core/src/leaf.rs** lifts exact encodings to a small unsigned arithmetic IR. The initial instruction can be mov eax,edi (89 f8), imul eax,edi,imm8 (6b c7), or lea eax,[rdi + disp8] (8d 47) with optional scaled RDI index (8d 44 plus SIB with both registers RDI), followed by zero or more imul eax,eax,imm8 (6b c0), add/sub/xor eax,imm8 (83 c0/e8/f0), then ret (c3), at most 64 instructions total. Linux SysV uint32_t input and return only. The same deterministic lift produces pseudocode and C. The generic profile uses -mtune=generic. The Meteor Lake profile approximates hybrid CPU scheduling with -mtune=alderlake. Xe-LPG and Vulkan are metadata.
-- **Validation** in core/src/native.rs checks the whitelisted bytes against the input text, embeds those bytes as a reference leaf in a temporary native harness, and compares GCC output on 65,536 deterministic values including boundary cases. Only passing objects are published as leaf-*.o with symbol recovered. Timings are single CPU-time samples over a million calls including loop overhead. They can vary widely. Import never starts the original program. Use trusted projects and a controlled development machine. This is not an execution sandbox.
+- **core/src/program.rs** reconstructs a pure u32 function from contiguous code. An optional test edi,edi followed by forward je/jne (short or near) splits two disjoint return paths. Each path is an arithmetic leaf, a constant return (xor eax,eax or mov eax,imm32) or a direct relative call forwarding the input, immediately followed by ret. At most 32 functions may occupy a span of 1 MiB. Recursion, overlaps, unknown callees and mismatched edges fail preflight. The source command emits compilable C for this subset.
+- **Validation** in core/src/native.rs checks the whitelisted bytes against the input text, embeds those bytes at their original relative distances in a temporary native harness, and compares GCC output on 65,536 deterministic values including boundary cases. Only passing objects are published as leaf-*.o or graph-*.o with symbol recovered. Timings are single CPU-time samples over a million calls including loop overhead. They can vary widely. Import never starts the original program. Use trusted projects and a controlled development machine. This is not an execution sandbox.
 
 ## Optional OpenAI drafts
 

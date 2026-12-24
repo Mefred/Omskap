@@ -9,8 +9,9 @@
 - [x] Basic-block derivation, Graphviz DOT export and synchronized assembly/IR navigation. Both conditional paths smoke-tested in GPUI.
 - [x] Exact byte subset documented in README lifted to unsigned C, compiled to a native object without AI. Tests reject unsupported functions and altered IR.
 - [x] Typed u32 arithmetic steps and modular affine folding. Stripped optimized C and hand-written assembly tested against original instructions.
-- [x] Static standalone Linux CLI export for a single validated leaf. Tests cover detached execution, invalid inputs, wrapping and absence of dynamic linkage.
-- [x] GPUI and CLI leaf filtering, per-function validation history scoped to target, CPU and optimization setting.
+- [x] Guarded forward branches, constant returns and direct calls to pure helpers. Differential export tests include both positive and negative call displacements.
+- [x] Static standalone Linux CLI export for a validated arithmetic function or bounded call graph. Tests cover detached execution, invalid inputs, wrapping and absence of dynamic linkage.
+- [x] GPUI and CLI buildability filtering, per-function validation history scoped to target, CPU and optimization setting.
 - [x] Return-value comparison on 65,536 inputs, publish on success, persisted results and per-run CPU timings.
 - [x] Offline provider tests exercise context selection, persistent caching and spending guard.
 - [x] Reproducible assembly fixture and local formatting, strict lint, build and test commands. GitHub Actions workflow added, remote execution unverified.
@@ -23,7 +24,7 @@
 - [ ] OpenAI Responses API transport implemented. Live credentials and streaming unverified. Per-project model, effort, output limit and optional estimated budget. One GUI operation at a time. No automatic retries or provider-wide limiter. Cancellation waits for stream activity.
 - [ ] Structured drafts remain review-only. Historical drafts are retained in JSON. Need version selection, diff, validation, acceptance and rollback. Neighbor summaries are available without a recovered type system.
 - [ ] CPU target toggle and optimization level affect GCC. Meteor Lake uses an approximate tune. Graphics selections are descriptive. No performance guarantee or statistical benchmark suite.
-- [ ] Validation assumes a pure SysV leaf. No memory, side-effect, resource or whole-program comparison.
+- [ ] Validation assumes pure SysV u32 functions. No memory, side-effect, resource or whole-program comparison.
 
 ## Unimplemented
 

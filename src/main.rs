@@ -1,7 +1,8 @@
 use anyhow::{Result, ensure};
 use gpui::*;
-use omskap_core::{Project, ai, leaf::Leaf, native};
+use omskap_core::{Project, ai, native};
 use std::{
+    collections::BTreeSet,
     process::Command,
     sync::{
         Arc,
@@ -18,7 +19,8 @@ struct Desk {
     selected: u64,
     block: Option<u64>,
     query: String,
-    leaves: bool,
+    buildable: BTreeSet<u64>,
+    filter_buildable: bool,
     logs: Vec<String>,
     busy: bool,
     control: Arc<AtomicU8>,
@@ -29,6 +31,7 @@ enum Event {
     Progress(String),
     Done(Result<(Arc<Project>, String)>),
     Search(String),
+    Candidates(BTreeSet<u64>),
 }
 fn dialog(args: &[&str]) -> Result<String> {
     let out = Command::new("zenity").args(args).output()?;
@@ -38,8 +41,8 @@ fn dialog(args: &[&str]) -> Result<String> {
 impl Desk {
     fn run(&mut self, action: &'static str, cx: &mut Context<Self>) {
         match action {
-            "Leaves only" | "Show all" => {
-                self.leaves = !self.leaves;
+            "Buildable only" | "Show all" => {
+                self.filter_buildable = !self.filter_buildable;
                 self.page = 0;
             }
             "Pause" => self.control.store(1, Relaxed),
@@ -167,7 +170,23 @@ impl Desk {
                         }
                         Ok((project, msg))
                     };
-                    let _ = tx.send(Event::Done(perform()));
+                    let result = perform();
+                    if let Ok((p, _)) = &result
+                        && matches!(
+                            action,
+                            "Open" | "Restore" | "New project" | "Discover" | "Target"
+                        )
+                    {
+                        let candidates = p
+                            .data
+                            .functions
+                            .keys()
+                            .copied()
+                            .filter(|&ip| native::preflight(p, ip).is_ok())
+                            .collect();
+                        let _ = tx.send(Event::Candidates(candidates));
+                    }
+                    let _ = tx.send(Event::Done(result));
                 });
                 cx.spawn(async move |this, cx| {
                     loop {
@@ -177,6 +196,10 @@ impl Desk {
                             .update(cx, |s, cx| {
                                 for event in rx.try_iter() {
                                     match event {
+                                        Event::Candidates(set) => {
+                                            s.buildable = set;
+                                            s.page = 0;
+                                        }
                                         Event::Search(q) => {
                                             s.query = q.to_lowercase();
                                             s.page = 0;
@@ -192,7 +215,7 @@ impl Desk {
                                                         "Open" | "Restore" | "New project"
                                                     ) {
                                                         s.query.clear();
-                                                        s.leaves = false;
+                                                        s.filter_buildable = false;
                                                         s.block = None;
                                                         s.selected = p.config.entry;
                                                         s.page = 0;
@@ -357,10 +380,10 @@ impl Render for Desk {
                     .child(button("Search", cx)),
             )
             .child(button(
-                if self.leaves {
+                if self.filter_buildable {
                     "Show all"
                 } else {
-                    "Leaves only"
+                    "Buildable only"
                 },
                 cx,
             ))
@@ -370,7 +393,7 @@ impl Render for Desk {
             .data
             .functions
             .values()
-            .filter(|f| !self.leaves || native::eligible(c, f))
+            .filter(|f| !self.filter_buildable || self.buildable.contains(&f.address))
             .filter(|f| {
                 self.query.is_empty()
                     || f.sources()
@@ -408,8 +431,8 @@ impl Render for Desk {
                         "{id:x}   {} B   {} calls   {}",
                         f.size(),
                         f.calls.len(),
-                        if native::eligible(c, f) {
-                            "leaf"
+                        if self.buildable.contains(&f.address) {
+                            "ready"
                         } else if f.incomplete {
                             "partial"
                         } else {
@@ -559,14 +582,24 @@ impl Render for Desk {
                         .min_h_0()
                         .child(pane(
                             "PSEUDOCODE",
-                            match Leaf::decode(f) {
-                                Ok(leaf) if c.optimize && leaf.folded() != leaf => format!(
-                                    "{}\n\nProposed after folding • validate to publish\n{}",
-                                    leaf.emit(),
-                                    leaf.folded().emit()
-                                ),
-                                Ok(leaf) => leaf.emit(),
-                                Err(e) => format!("Unavailable • {e}"),
+                            match native::preflight(p, f.address) {
+                                Ok(graph) => {
+                                    let mut body = graph.body(false);
+                                    if c.optimize && graph.body(true) != body {
+                                        body += &format!(
+                                            "\n\nProposed after folding • validate to publish\n{}",
+                                            graph.body(true)
+                                        );
+                                    }
+                                    if graph.count() > 1 {
+                                        body += &format!(
+                                            "\n\nBuild includes {} functions",
+                                            graph.count()
+                                        );
+                                    }
+                                    body
+                                }
+                                Err(e) => format!("Unavailable • {e:#}"),
                             },
                         ))
                         .child(pane("OPENAI   /   REVIEW ONLY", draft)),
@@ -585,13 +618,13 @@ impl Render for Desk {
                         if p.data
                             .functions
                             .get(&self.selected)
-                            .is_some_and(|f| native::eligible(c, f))
+                            .is_some_and(|f| self.buildable.contains(&f.address))
                         {
                             row()
                                 .child(button("Validate", cx))
                                 .child(button("Export", cx))
                         } else {
-                            row().child("Build unavailable • select a supported Linux ELF leaf")
+                            row().child("Build unavailable • select a supported Linux ELF function")
                         },
                     ),
             )

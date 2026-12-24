@@ -7,6 +7,13 @@ use std::{
     fmt::Write,
 };
 
+fn indent(text: &str) -> String {
+    text.lines()
+        .map(|line| format!("    {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 enum Path {
     Arithmetic(Leaf),
     Constant(u32),
@@ -118,7 +125,12 @@ impl Unit {
     fn body(&self, optimize: bool) -> String {
         let mut body = String::new();
         if let Some(path) = &self.zero {
-            writeln!(body, "if (x == 0u) {{\n{}\n}}", path.emit(optimize)).unwrap();
+            writeln!(
+                body,
+                "if (x == 0u) {{\n{}\n}}",
+                indent(&path.emit(optimize))
+            )
+            .unwrap();
         }
         body + &self.normal.emit(optimize)
     }
@@ -130,6 +142,7 @@ pub struct Program {
 }
 impl Program {
     pub fn decode(project: &Project, root: u64) -> Result<Self> {
+        ensure!(project.config.format == "Elf", "Requires SysV ELF");
         let mut program = Self {
             root,
             units: BTreeMap::new(),
@@ -195,7 +208,12 @@ impl Program {
             } else {
                 format!("static uint32_t fn_{ip:x}")
             };
-            writeln!(text, "{decl}(uint32_t x) {{\n{}\n}}", unit.body(optimize)).unwrap();
+            writeln!(
+                text,
+                "{decl}(uint32_t x) {{\n{}\n}}",
+                indent(&unit.body(optimize))
+            )
+            .unwrap();
         }
         text
     }

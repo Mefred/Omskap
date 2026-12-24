@@ -39,6 +39,15 @@ pub fn eligible(config: &Config, f: &Function) -> bool {
         && Leaf::decode(f).is_ok()
 }
 
+pub fn preflight(p: &Project, address: u64) -> Result<Program> {
+    ensure!(
+        p.config.target == "Linux x86-64",
+        "Requires Linux x86-64 target"
+    );
+    tuning(&p.config.cpu)?;
+    Program::decode(p, address)
+}
+
 pub fn lift(f: &Function) -> Result<String> {
     Ok(Leaf::decode(f)?.emit())
 }
@@ -56,7 +65,7 @@ fn compile(p: &mut Project, address: u64, standalone: bool) -> Result<String> {
         p.config.format == "Elf" && p.config.target == "Linux x86-64",
         "Linux ELF only"
     );
-    let program = Program::decode(p, address)?;
+    let program = preflight(p, address)?;
     let steps = format!(
         "{} functions | {} → {} steps",
         program.count(),
