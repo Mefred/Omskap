@@ -73,8 +73,7 @@ fn expression(op: Op) -> String {
         } => format!("store(v{address},v{value},{bytes})"),
     }
 }
-fn emit(text: &mut String, b: &Block) -> Result<()> {
-    writeln!(text, "case {}ULL: {{", b.address)?;
+pub(super) fn values(text: &mut String, b: &Block) -> Result<()> {
     for (id, v) in b.values.iter().enumerate() {
         ensure!(
             !matches!(v.op, Op::Param(22 | 23)),
@@ -87,6 +86,11 @@ fn emit(text: &mut String, b: &Block) -> Result<()> {
     for (slot, id) in &b.outputs {
         writeln!(text, "  s[{slot}] = v{id};")?;
     }
+    Ok(())
+}
+fn emit(text: &mut String, b: &Block) -> Result<()> {
+    writeln!(text, "case {}ULL: {{", b.address)?;
+    values(text, b)?;
     match b.exit {
         Exit::System { number, argument } => writeln!(
             text,
@@ -109,10 +113,13 @@ fn emit(text: &mut String, b: &Block) -> Result<()> {
 }
 
 pub fn source(p: &Project, root: u64) -> Result<String> {
-    unit(p, root, false)
+    unit(p, root, false, true)
 }
 
-fn unit(p: &Project, root: u64, process: bool) -> Result<String> {
+pub fn reference_source(p: &Project, root: u64) -> Result<String> {
+    unit(p, root, false, false)
+}
+fn unit(p: &Project, root: u64, process: bool, direct: bool) -> Result<String> {
     use object::{Object, ObjectSection};
     ensure!(
         p.config.format == "Elf" && p.config.target == "Linux x86-64",
@@ -159,12 +166,9 @@ fn unit(p: &Project, root: u64, process: bool) -> Result<String> {
         )?;
     }
     text.push_str("return NULL;}\n");
-    writeln!(
-        text,
-        "static U recovered(const U a[6]) {{ U s[57]={{0}},pc={root}ULL;
-    s[8]=a[0];s[7]=a[1];s[3]=a[2];s[2]=a[3];s[9]=a[4];s[10]=a[5];s[5]=STACK+(PROCESS?65536:65528);
-    for(unsigned fuel=50000;fuel;--fuel) switch(pc) {{"
-    )?;
+    text.push_str("static void init_state(U *s,const U *a){
+    s[8]=a[0];s[7]=a[1];s[3]=a[2];s[2]=a[3];s[9]=a[4];s[10]=a[5];s[5]=STACK+(PROCESS?65536:65528); }\n");
+    let mut graphs = BTreeMap::new();
     let mut todo = vec![root];
     let mut seen = BTreeSet::new();
     let mut labels = BTreeSet::new();
@@ -238,12 +242,25 @@ fn unit(p: &Project, root: u64, process: bool) -> Result<String> {
                 }
                 _ => (),
             }
-            emit(&mut text, b)?;
         }
+        graphs.insert(ip, g);
     }
     ensure!(!process || has_exit, "No reachable exit syscall");
     if let Some(target) = required.difference(&labels).next() {
         bail!("Unresolved successor {target:x}")
+    }
+    if direct && direct::emit(&mut text, &graphs, root)? {
+        return Ok(text);
+    }
+    writeln!(
+        text,
+        "static U recovered(const U a[6]) {{ U s[57]={{0}},pc={root}ULL;
+    init_state(s,a); for(unsigned fuel=50000;fuel;--fuel) switch(pc) {{"
+    )?;
+    for g in graphs.values() {
+        for b in g.blocks.values() {
+            emit(&mut text, b)?;
+        }
     }
     text.push_str("default: fprintf(stderr,\"unresolved transfer\\n\"); exit(4); } abort(); }\n");
     Ok(text)
@@ -311,6 +328,7 @@ fn compare(
     let cases = cases(seed);
     let reference = probe::run(p, root, &cases, false)?;
 
+    let direct = code.contains("#define DIRECT_CFG");
     let suffix = compile(p, cwd, code)?;
     let mut batch = String::new();
     for c in &cases {
@@ -323,6 +341,28 @@ fn compare(
         batch.push('\n');
     }
     fs::write(cwd.join("cases"), batch)?;
+    if direct {
+        fs::rename(cwd.join("runner"), cwd.join("candidate"))?;
+        compile(p, cwd, reference_source(p, root)?)?;
+        verify(cwd, &reference, &cases).context("Dispatch reference")?;
+        fs::rename(cwd.join("candidate"), cwd.join("runner"))?;
+    }
+    verify(cwd, &reference, &cases)?;
+    let mode = if direct {
+        "direct CFG + dispatcher"
+    } else {
+        "dispatcher fallback"
+    };
+    let name = format!("ssa-{root:x}-{suffix}");
+    Ok((
+        name.clone(),
+        format!(
+            "{name} passed {} Unicorn cases • {mode} • RAX + 256 bytes",
+            cases.len()
+        ),
+    ))
+}
+fn verify(cwd: &std::path::Path, reference: &probe::Trace, cases: &[Case]) -> Result<()> {
     let out = Command::new("timeout")
         .args(["15", "./runner", "--batch"])
         .stdin(fs::File::open(cwd.join("cases"))?)
@@ -357,13 +397,7 @@ fn compare(
         }
     }
     ensure!(lines.next().is_none(), "Extra output");
-    let name = format!("ssa-{root:x}-{suffix}");
-
-    let report = format!(
-        "{name} passed {} Unicorn cases • RAX + 256 bytes",
-        cases.len()
-    );
-    Ok((name, report))
+    Ok(())
 }
 
 fn compile(p: &Project, cwd: &std::path::Path, code: String) -> Result<String> {
@@ -386,7 +420,7 @@ fn compile(p: &Project, cwd: &std::path::Path, code: String) -> Result<String> {
 /// non-returning exit is translated. Validation never starts the input ELF.
 pub fn rebuild(p: &mut Project) -> Result<String> {
     let root = p.config.entry;
-    let code = unit(p, root, true)?;
+    let code = unit(p, root, true, true)?;
     let dir = tempfile::tempdir()?;
     let result = (|| -> Result<_> {
         let expected = probe::process_exit(p)?;

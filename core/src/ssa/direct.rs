@@ -1,0 +1,99 @@
+//! Emit one compiler-visible control flow graph per guest function. Guest
+//! addresses stay data, including the return slot visible to stack reads.
+use super::*;
+use anyhow::Context;
+
+fn transfer(g: &Graph, target: u64) -> String {
+    if g.blocks.contains_key(&target) {
+        format!("goto b{target};")
+    } else {
+        format!("return f{target}(s,depth+1);")
+    }
+}
+
+pub(super) fn emit(text: &mut String, graphs: &BTreeMap<u64, Graph>, root: u64) -> Result<bool> {
+    let mut targets = BTreeMap::new();
+    for g in graphs.values() {
+        let constants = g.constants();
+        for b in g.blocks.values() {
+            match b.exit {
+                Exit::Call { target, .. } => {
+                    let Some(t) = constants.get(&b.address).and_then(|v| v[target]) else {
+                        return Ok(false);
+                    };
+                    if !graphs.contains_key(&t) {
+                        return Ok(false);
+                    }
+                    targets.insert(b.address, t);
+                }
+                Exit::Indirect(_) => return Ok(false),
+                Exit::Jump(t) if !g.blocks.contains_key(&t) && !graphs.contains_key(&t) => {
+                    return Ok(false);
+                }
+                Exit::Branch {
+                    taken, otherwise, ..
+                } if [taken, otherwise]
+                    .iter()
+                    .any(|t| !g.blocks.contains_key(t) && !graphs.contains_key(t)) =>
+                {
+                    return Ok(false);
+                }
+                _ => (),
+            }
+        }
+    }
+    text.push_str("#define DIRECT_CFG 1\nstatic unsigned fuel;\n");
+    for ip in graphs.keys() {
+        writeln!(text, "static U f{ip}(U *restrict,unsigned);")?;
+    }
+    for (&ip, g) in graphs {
+        writeln!(
+            text,
+            "static U f{ip}(U *restrict s,unsigned depth){{ if(depth>1024) abort(); goto b{ip};"
+        )?;
+        for b in g.blocks.values() {
+            writeln!(text, "b{}: {{ if(!fuel--) abort();", b.address)?;
+            backend::values(text, b)?;
+            match b.exit {
+                Exit::Jump(t) => writeln!(text, "{}", transfer(g, t))?,
+                Exit::Branch {
+                    condition,
+                    taken,
+                    otherwise,
+                } => writeln!(
+                    text,
+                    "if(v{condition}) {{ {} }} {}",
+                    transfer(g, taken),
+                    transfer(g, otherwise)
+                )?,
+                Exit::Call { target, resume } => {
+                    let t = targets.get(&b.address).context("Unbound direct call")?;
+                    writeln!(
+                        text,
+                        "if(v{target}!={t}ULL) abort(); U ret=f{t}(s,depth+1);
+                        if(PROCESS && ret==STOP) return STOP;
+                        if(ret!={resume}ULL) abort(); {}",
+                        transfer(g, resume)
+                    )?;
+                }
+                Exit::Return(id) => writeln!(text, "return v{id};")?,
+                Exit::System { number, argument } => writeln!(
+                    text,
+                    "if(v{number}!=60 && v{number}!=231) abort(); s[1]=v{argument}&255; return STOP;"
+                )?,
+                Exit::Indirect(_) => unreachable!(),
+            }
+            text.push_str("}\n");
+        }
+        text.push_str("}\n");
+    }
+    writeln!(
+        text,
+        "static U recovered(const U a[6]) {{
+        U s[57]={{0}}; fuel=50000; init_state(s,a);
+        if(f{root}(s,0)!=STOP || (!PROCESS && s[5]!=STACK+65536)) abort();
+        return s[1];
+    }}"
+    )?;
+    Ok(true)
+}

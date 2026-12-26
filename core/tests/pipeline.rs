@@ -697,7 +697,12 @@ fn ssa_generates_complete_units_from_stripped_gcc_loops() -> Result<()> {
         for entry in ["accumulate", "transform"] {
             let (_dir, p) = loops(entry, level)?;
             let code = omskap_core::ssa::backend::source(&p, p.config.entry)?;
-            assert!(code.contains("switch(pc)"));
+            assert!(!code.contains("switch(pc)"));
+            assert!(code.contains("goto b"));
+            assert!(
+                omskap_core::ssa::backend::reference_source(&p, p.config.entry)?
+                    .contains("switch(pc)")
+            );
             assert!(code.contains("store(v"));
         }
     }

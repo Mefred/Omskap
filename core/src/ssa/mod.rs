@@ -9,6 +9,7 @@ use std::fmt::Write;
 
 mod analysis;
 pub mod backend;
+mod direct;
 mod simplify;
 pub(crate) mod tables;
 mod x86;

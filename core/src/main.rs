@@ -3,7 +3,7 @@ use omskap_core::*;
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().context(
-        "ssa-rebuild DIR | coverage DIR | profile DIR meteor/generic/host | ai-plan/ai-graph DIR HEX LIMIT | new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | trace/ssa-export/ssa-c DIR HEX [ARGS : WORDS] | show/ssa/cfg/source/validate/export/ai DIR HEX",
+        "ssa-rebuild DIR | coverage DIR | profile DIR meteor/generic/host | ai-plan/ai-graph DIR HEX LIMIT | new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | trace/ssa-export/ssa-reference/ssa-c DIR HEX [ARGS : WORDS] | show/ssa/cfg/source/validate/export/ai DIR HEX",
     )?;
     let dir = args.next().context("Missing project directory")?.into();
     let mut p = if cmd == "new" {
@@ -57,7 +57,10 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if matches!(cmd.as_str(), "trace" | "ssa-export" | "ssa-c") {
+    if matches!(
+        cmd.as_str(),
+        "trace" | "ssa-export" | "ssa-reference" | "ssa-c"
+    ) {
         let address = u64::from_str_radix(
             args.next()
                 .context("Expected hex address")?
@@ -67,6 +70,7 @@ fn main() -> Result<()> {
         let case = probe::Case::parse(&args.collect::<Vec<_>>().join(" "))?;
         match cmd.as_str() {
             "ssa-export" => println!("{}", ssa::backend::export(&mut p, address, &case)?),
+            "ssa-reference" => print!("{}", ssa::backend::reference_source(&p, address)?),
             "ssa-c" => print!("{}", ssa::backend::source(&p, address)?),
             _ => print!("{}", probe::trace(&p, address, &case)?),
         }
