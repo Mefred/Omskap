@@ -36,6 +36,7 @@ impl Builder {
                 values: vec![],
                 outputs: BTreeMap::new(),
                 exit: Exit::Jump(address),
+                call_candidates: Vec::new(),
                 jump_site: None,
             },
         }

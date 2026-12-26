@@ -120,6 +120,7 @@ pub struct Block {
     pub values: Vec<Value>,
     pub outputs: BTreeMap<Slot, Id>,
     pub exit: Exit,
+    pub call_candidates: Vec<u64>,
     pub jump_site: Option<(u64, Vec<u64>)>,
 }
 #[derive(Debug, Serialize)]
@@ -133,6 +134,11 @@ impl Graph {
         let mut blocks = BTreeMap::new();
         for block in f.blocks() {
             for mut b in x86::lower(&block.instructions)? {
+                if matches!(b.exit, Exit::Call { .. })
+                    && let Some(set) = b.values.last().and_then(|v| f.candidate_calls.get(&v.ip))
+                {
+                    b.call_candidates.extend(set);
+                }
                 if matches!(b.exit, Exit::Indirect(_))
                     && let Some(last) = block.instructions.last()
                 {
@@ -219,7 +225,13 @@ impl Graph {
                     taken,
                     otherwise,
                 } => format!("Branch %{condition}, bb_{taken:x}, bb_{otherwise:x}"),
-                Exit::Call { target, resume } => format!("Call %{target}, resume bb_{resume:x}"),
+                Exit::Call { target, resume } => {
+                    let mut line = format!("Call %{target}, resume bb_{resume:x}");
+                    if !b.call_candidates.is_empty() {
+                        write!(line, " candidates {:x?}", b.call_candidates).unwrap();
+                    }
+                    line
+                }
                 Exit::Indirect(id) => format!("Indirect %{id} candidates {:x?}", b.jump_site),
                 Exit::Return(id) => format!("Return %{id}"),
             };

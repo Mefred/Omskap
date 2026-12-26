@@ -1,9 +1,13 @@
-//! Bounded, block-local sets of possible addresses. Unknown values remain
+//! Bounded, inter-block sets of possible addresses. Unknown values remain
 //! unknown unless an operation such as a mask bounds the result.
 use super::*;
 use object::{Object, ObjectSection, SectionFlags, elf};
+use std::{
+    borrow::Cow,
+    collections::{VecDeque, btree_map::Entry},
+};
 
-pub(crate) type Tables<'a> = BTreeMap<u64, &'a [u8]>;
+pub(crate) type Tables<'a> = BTreeMap<u64, Cow<'a, [u8]>>;
 pub(crate) fn tables<'a>(file: &object::File<'a>) -> Result<Tables<'a>> {
     let mut data = Tables::new();
     for section in file.sections() {
@@ -17,7 +21,31 @@ pub(crate) fn tables<'a>(file: &object::File<'a>) -> Result<Tables<'a>> {
         }
         let name = section.name().unwrap_or("");
         if (name == ".rodata" || name.starts_with(".rodata.")) && section.size() > 0 {
-            data.insert(section.address(), section.data()?);
+            data.insert(section.address(), Cow::Borrowed(section.data()?));
+        }
+    }
+    Ok(data)
+}
+// Apply local relocations only for discovery. The bare function runner
+// has no dynamic loader and must not assume this image exists.
+pub(crate) fn discovery<'a>(
+    file: &object::File<'a>,
+    links: &crate::link::Links,
+) -> Result<Tables<'a>> {
+    let mut data = tables(file)?;
+    if let Some(section) = file.section_by_name(".data.rel.ro") {
+        let base = section.address();
+        let end = base
+            .checked_add(section.size())
+            .ok_or_else(|| anyhow::anyhow!("Invalid RELRO extent"))?;
+        if section.size() <= 16 * 1024 * 1024 {
+            let mut bytes = Cow::Borrowed(section.data()?);
+            for (&slot, &value) in links.relative.range(base..end) {
+                let off = (slot - base) as usize;
+                ensure!(off + 8 <= bytes.len(), "Invalid RELRO relocation");
+                bytes.to_mut()[off..off + 8].copy_from_slice(&value.to_le_bytes());
+            }
+            data.insert(base, bytes);
         }
     }
     Ok(data)
@@ -75,22 +103,119 @@ fn eval(op: Op, v: &[Set], data: &Tables<'_>) -> Set {
         _ => None,
     }
 }
+type State = BTreeMap<Slot, Vec<u64>>;
+
 impl Graph {
-    pub(crate) fn possible_calls(&self, data: &Tables<'_>) -> BTreeMap<u64, Vec<u64>> {
+    // A missing slot is unknown. Join by union and widen unstable loop
+    // headers to unknown. These are hypotheses for guarded transfers only.
+    fn transfers(&self, f: &Function, data: &Tables<'_>, calls: bool) -> BTreeMap<u64, Vec<u64>> {
+        let limits = bounds(f);
+        let mut entries = BTreeMap::from([(self.entry, State::new())]);
+        let mut queue = VecDeque::from([self.entry]);
+        let mut visits = BTreeMap::<u64, usize>::new();
         let mut sites = BTreeMap::new();
-        for b in self.blocks.values() {
-            let Exit::Call { target, .. } = b.exit else {
+        while let Some(ip) = queue.pop_front() {
+            let Some(b) = self.blocks.get(&ip) else {
                 continue;
             };
-            let mut values = Vec::new();
-            for value in &b.values {
-                values.push(eval(value.op, &values, data));
+            let count = visits.entry(ip).or_default();
+            *count += 1;
+            if *count > 9 {
+                continue;
             }
-            if let Some(targets) = values[target].take() {
-                sites.insert(b.values.last().unwrap().ip, targets);
+            let mut state = entries[&ip].clone();
+            if *count == 9 {
+                state.clear();
+            }
+            if let Some(&(slot, max)) = limits.get(&ip) {
+                state.insert(slot, (0..=max).collect());
+            }
+            let mut v = Vec::with_capacity(b.values.len());
+            for val in &b.values {
+                v.push(match val.op {
+                    Op::Param(slot) => state.get(&slot).cloned(),
+                    Op::Bin(Binary::Xor | Binary::Sub, a, b) if a == b => Some(vec![0]),
+                    op => eval(op, &v, data),
+                });
+            }
+            for (&slot, &id) in &b.outputs {
+                if let Some(xs) = &v[id] {
+                    state.insert(slot, xs.clone());
+                } else {
+                    state.remove(&slot);
+                }
+            }
+            let mut record = |site, id: Id| {
+                if let Some(xs) = &v[id] {
+                    sites.insert(site, xs.clone());
+                } else {
+                    sites.remove(&site);
+                }
+            };
+            let edges = match b.exit {
+                Exit::Call { target, resume } => {
+                    if calls && let Some(last) = b.values.last() {
+                        record(last.ip, target);
+                    }
+                    // RBX, RBP and R12-R15 survive a conforming SysV call.
+                    state.retain(|slot, _| matches!(*slot, 4 | 6 | 13..=16));
+                    vec![resume]
+                }
+                Exit::Indirect(target) => {
+                    let Some((site, targets)) = &b.jump_site else {
+                        continue;
+                    };
+                    if !calls {
+                        record(*site, target);
+                    }
+                    targets.clone()
+                }
+                Exit::Jump(t) => vec![t],
+                Exit::Branch {
+                    taken, otherwise, ..
+                } => vec![taken, otherwise],
+                _ => vec![],
+            };
+            for next in edges {
+                let changed = match entries.entry(next) {
+                    Entry::Vacant(e) => {
+                        e.insert(state.clone());
+                        true
+                    }
+                    Entry::Occupied(mut e) => {
+                        let mut changed = false;
+                        e.get_mut().retain(|slot, old| {
+                            if let Some(incoming) = state.get(slot)
+                                && let Some(join) =
+                                    bounded(old.iter().chain(incoming).copied().collect())
+                            {
+                                changed |= *old != join;
+                                *old = join;
+                                true
+                            } else {
+                                changed = true;
+                                false
+                            }
+                        });
+                        changed
+                    }
+                };
+                if changed && !queue.contains(&next) {
+                    queue.push_back(next);
+                }
             }
         }
         sites
+    }
+    pub(crate) fn possible_calls(
+        &self,
+        f: &Function,
+        data: &Tables<'_>,
+    ) -> BTreeMap<u64, Vec<u64>> {
+        self.transfers(f, data, true)
+    }
+    pub(crate) fn jumps(&self, f: &Function, data: &Tables<'_>) -> BTreeMap<u64, Vec<u64>> {
+        self.transfers(f, data, false)
     }
 }
 
@@ -131,33 +256,4 @@ fn bounds(f: &Function) -> BTreeMap<u64, (Slot, u64)> {
         }
     }
     result
-}
-
-impl Graph {
-    pub(crate) fn jumps(&self, f: &Function, data: &Tables<'_>) -> BTreeMap<u64, Vec<u64>> {
-        let limits = bounds(f);
-        let mut result = BTreeMap::new();
-        for b in self.blocks.values() {
-            let Exit::Indirect(target) = b.exit else {
-                continue;
-            };
-            let Some((site, _)) = &b.jump_site else {
-                continue;
-            };
-            let mut values = Vec::new();
-            for v in &b.values {
-                let set = match (v.op, limits.get(&b.address)) {
-                    (Op::Param(slot), Some((reg, max))) if slot == *reg => {
-                        Some((0..=*max).collect())
-                    }
-                    _ => eval(v.op, &values, data),
-                };
-                values.push(set);
-            }
-            if let Some(targets) = values[target].take() {
-                result.insert(*site, targets);
-            }
-        }
-        result
-    }
 }

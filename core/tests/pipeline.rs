@@ -1352,3 +1352,68 @@ fn hosted_app_heap_growth_and_zero_initialization() -> Result<()> {
     assert!(report.contains("16 isolated cases passed"), "{report}");
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Linux user namespaces and bubblewrap"]
+fn hosted_app_relocated_callbacks_in_a_loop() -> Result<()> {
+    for packed in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("callbacks");
+        let mut cc = Command::new("gcc");
+        if packed {
+            cc.arg("-Wl,-z,pack-relative-relocs");
+        }
+        assert!(
+            cc.args([
+                "-s",
+                "-O2",
+                "-fPIE",
+                "-pie",
+                "-fno-asynchronous-unwind-tables",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/callbacks.c"),
+                "-o"
+            ])
+            .arg(&input)
+            .status()?
+            .success()
+        );
+        let mut p = Project::create(dir.path().join("project"), &input)?;
+        p.discover(|_, _| true)?;
+        let mut p = Project::open(p.dir)?;
+        let main = p
+            .data
+            .functions
+            .values()
+            .find(|f| f.name == "main")
+            .unwrap();
+        let (&site, targets) = main.candidate_calls.first_key_value().unwrap();
+        assert_eq!(targets.len(), 4);
+        for t in targets {
+            assert!(p.data.functions[t].sources().any(|x| x == "ELF relocation"));
+        }
+        let addr = main.address;
+        let selected = *targets.first().unwrap();
+        fs::write(
+            p.dir.join("cases.toml"),
+            "[[case]]\nname='all slots'\nstdin='012301230123'\nstatus=0\n",
+        )?;
+        let report = omskap_core::ssa::host::rebuild(&mut p, |_| true)?;
+        assert!(report.contains("9 isolated cases passed"), "{report}");
+        let artifact = p
+            .dir
+            .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+        let before = fs::read(&artifact)?;
+        p.data
+            .functions
+            .get_mut(&addr)
+            .unwrap()
+            .candidate_calls
+            .get_mut(&site)
+            .unwrap()
+            .remove(&selected);
+        let result = omskap_core::ssa::host::rebuild(&mut p, |_| true);
+        assert!(result.is_err() || result.unwrap().contains("rejected"));
+        assert_eq!(fs::read(&artifact)?, before);
+    }
+    Ok(())
+}

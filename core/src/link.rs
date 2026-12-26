@@ -44,6 +44,25 @@ impl Links {
                 }
             }
         }
+        // Packed relative relocations keep their addends in the image.
+        // Our guest load bias is zero, so the stored word is the target.
+        if let object::File::Elf64(image) = file {
+            use object::ObjectSegment;
+            use object::read::elf::SectionHeader;
+            for header in image.elf_section_table().iter() {
+                if let Some(slots) = header.relr(image.endian(), image.data())? {
+                    for slot in slots {
+                        let bytes = file
+                            .segments()
+                            .find_map(|s| s.data_range(slot, 8).ok().flatten())
+                            .with_context(|| format!("Unmapped RELR slot {slot:x}"))?;
+                        links
+                            .relative
+                            .insert(slot, u64::from_le_bytes(bytes.try_into()?));
+                    }
+                }
+            }
+        }
         for section in file
             .sections()
             .filter(|s| matches!(s.name(), Ok(".plt" | ".plt.sec" | ".plt.got")))

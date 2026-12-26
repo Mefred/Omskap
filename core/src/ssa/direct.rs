@@ -24,13 +24,15 @@ pub(super) fn emit(
         for b in g.blocks.values() {
             match b.exit {
                 Exit::Call { target, .. } => {
-                    let Some(t) = constants.get(&b.address).and_then(|v| v[target]) else {
-                        return Ok(false);
-                    };
-                    if !bound(&t) {
+                    let choices = constants
+                        .get(&b.address)
+                        .and_then(|v| v[target])
+                        .map(|t| vec![t])
+                        .unwrap_or_else(|| b.call_candidates.clone());
+                    if choices.is_empty() || choices.len() > 64 || !choices.iter().all(bound) {
                         return Ok(false);
                     }
-                    targets.insert(b.address, t);
+                    targets.insert((g.entry, b.address), choices);
                 }
                 Exit::Indirect(_)
                     if !b.jump_site.as_ref().is_some_and(|(_, targets)| {
@@ -80,15 +82,27 @@ pub(super) fn emit(
                     transfer(g, otherwise)
                 )?,
                 Exit::Call { target, resume } => {
-                    let t = targets.get(&b.address).context("Unbound direct call")?;
+                    let choices = targets.get(&(g.entry, b.address)).context("Unbound call")?;
+                    if let [t] = choices.as_slice() {
+                        writeln!(
+                            text,
+                            "if(v{target}!={t}ULL) abort(); U ret=f{t}(s,depth+1);"
+                        )?;
+                    } else {
+                        writeln!(text, "U ret; switch(v{target}){{")?;
+                        for t in choices {
+                            writeln!(text, "case {t}ULL: ret=f{t}(s,depth+1); break;")?;
+                        }
+                        text.push_str("default: abort();}\n");
+                    }
                     writeln!(
                         text,
-                        "if(v{target}!={t}ULL) abort(); U ret=f{t}(s,depth+1);
+                        "
                         if(PROCESS && ret==STOP) return STOP;
                         if(ret!={resume}ULL) abort(); {}",
-                        if imports
+                        if choices.iter().all(|t| imports
                             .and_then(|map| map.get(t))
-                            .is_some_and(|name| host::terminates(name))
+                            .is_some_and(|name| host::terminates(name)))
                         {
                             "abort();".into()
                         } else {

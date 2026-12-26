@@ -212,8 +212,13 @@ impl Project {
             .map(|&(ip, _)| ip)
             .filter(|&ip| at(ip).is_some())
             .collect();
-        let tables = ssa::tables::tables(&file)?;
         let links = link::Links::parse(&file)?;
+        let tables = ssa::tables::discovery(&file, &links)?;
+        // Address-taken code is a candidate, not a proven boundary. A
+        // relocation can also name an interior label or a landing pad.
+        for &ip in links.relative.values().filter(|&&ip| at(ip).is_some()) {
+            queue.push_back((ip, "ELF relocation"));
+        }
         for (&ip, name) in &links.stubs {
             names.entry(ip).or_insert_with(|| format!("{name}@plt"));
         }
@@ -404,7 +409,7 @@ impl Project {
                 && f.code.iter().any(|i| i.op == "Call_rm64")
                 && let Ok(graph) = ssa::Graph::lift(f)
             {
-                for (site, targets) in graph.possible_calls(&tables) {
+                for (site, targets) in graph.possible_calls(f, &tables) {
                     if !f.code.iter().any(|i| i.ip == site && i.op == "Call_rm64") {
                         continue;
                     }

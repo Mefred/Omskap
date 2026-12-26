@@ -240,6 +240,12 @@ pub fn source(p: &Project) -> Result<String> {
         ensure!(graphs.len() < 256, "Hosted procedure limit");
         let graph = lift(p, &file, &links, ip, &mut imports)?;
         pending.extend(graph.call_targets().into_values());
+        pending.extend(
+            graph
+                .blocks
+                .values()
+                .flat_map(|b| b.call_candidates.iter().copied()),
+        );
         graphs.insert(ip, graph);
     }
     let mut text = format!(
