@@ -44,6 +44,33 @@ In GPUI use **Links** to review dependencies and select the entry for **Auto bui
 
 **Comparison** runs each executable as /app in a separate Bubblewrap namespace with read-only system libraries, a fresh working directory, cleared environment and C locale. Limits include 8 seconds elapsed, 4 CPU seconds, 512 MiB address space and 8 MiB per file. Each trial compares status, stdout, stderr and final regular file contents in the flat work directory. One trial must succeed. Eight default trials cover empty and nonempty stdin, single and multiple files, file plus stdin, missing inputs, recovery and 256 KiB of binary data. Append up to 128 trials with [[case]] entries in cases.toml using name, args, env, stdin, files and optional expected status. See [cat cases](fixtures/workloads/cat.toml). These checks omit file metadata, external effects and untested paths. Toolchain and project files must be trusted.
 
+### Static builds of installed applications
+
+On Debian 13, four stripped system utilities compiled from SSA using **Hosted**. The regression test checks each output for absence of both .interp and .dynamic and compares the original and rebuilt processes. All 51 cases passed. Only the listed builds and workloads were verified. Package upgrades can change both the code and required imports. Timings are median wall times across one run of each case including namespace startup. Two utilities were slower in this run. These numbers do not establish a general speedup.
+
+| Utility | Input SHA-256 prefix | Cases | Original µs | Static µs | Additional behavior exercised |
+| --- | --- | ---: | ---: | ---: | --- |
+| lessecho | ea86a5f15922 | 13 | 8901 | 10078 | Quoting, metacharacters, custom delimiters and errors |
+| kpseaccess | 07665aa7314e | 14 | 8365 | 10803 | Read, write and execute checks, missing files, help and version |
+| kpsereadlink | 6d7fa5fa75cd | 13 | 10018 | 9049 | Two symlink targets in the sandbox, regular files, help and version |
+| bdftruncate | 695546ae8733 | 11 | 11400 | 10016 | Font encoding thresholds and wide-character filtering |
+
+```sh
+sudo apt install less texlive-binaries xfonts-utils
+tool=target/debug/omskap-core
+work=$(mktemp -d)
+for name in lessecho kpseaccess kpsereadlink bdftruncate
+do
+    "$tool" new "$work/$name" "/usr/bin/$name"
+    cp "fixtures/workloads/$name.toml" "$work/$name/cases.toml"
+    "$tool" hosted "$work/$name"
+done
+```
+
+![GPUI Auto build reporting 13 passing comparisons for lessecho](docs/lessecho.png)
+
+The [stdio bridge](core/src/ssa/stdio.c) uses opaque file handles, including stdin, stdout and stderr via ELF COPY relocations. It supports up to 61 extra streams, simple read/write/append modes, buffered reads and writes, line input, flushing and error checks. Formatted output reads SysV integer arguments from registers and the guest stack. Supported conversions include decimal, hex, octal, characters, strings and precision-limited strings. Unsupported conversions abort. Guest formats never reach libc as format arguments. Fortified printf entry points use the same restricted formatter. Tests include 512-byte nonterminated strings and compare output file bytes at two compiler settings. Ctype lookup assumes glibc in the C locale.
+
 ### Local measurements
 
 GCC 14 stripped builds of [stream](fixtures/stream.c) passed ten hosted comparisons each at -O0 non-PIE, -O2 with GOT calls, -O2 with stack protection and -Os PIE. [Reverse](fixtures/reverse.c) passed 16 cases with growing heap buffers. [Vectors](fixtures/vectors.c) passed 20 cases on AVX2 hardware. The following BOLT counts come from its own function inventory. Wall times are medians across heterogeneous single-run trials including sandbox startup. The mixed results give no reliable speedup estimate.
@@ -83,10 +110,10 @@ Select **SSA** to inspect block arguments, values and exits. **Trace** and **SSA
 ### SSA and execution boundaries
 
 - **Lifting** uses iced-x86 for decoding and emits bit-vector operations with local IDs, instruction provenance and explicit memory effects. Edges pass a sparse state tuple, with slot 0 for memory, 1–16 for general registers in x86 encoding order and 17–21 for CF, ZF, SF, OF and PF. Slots 22–23 hold symbolic FS and GS bases, 24–55 hold pairs of 64-bit XMM lanes, 56 holds DF and 57–88 store upper YMM lanes. Blocks split at calls. Loop backedges and joins pass updated values in parallel. The optimized path folds constants, shares pure expressions and drops unused values while preserving ordered reads and writes.
-- **Integer coverage** includes GPR aliases, MOV, MOVZX, MOVSX, MOVSXD, LEA, ADD, ADC, SUB, SBB, INC, DEC, NEG, AND, OR, XOR, NOT, TEST, CMP, MUL, IMUL, DIV, IDIV, SHL, SHR, SAR, CWD, CDQ, CQO, CDQE, register BT/BTC/BTR/BTS, BSF, BSR, CMOVcc, SETcc, Jcc, JMP, near CALL, plain RET, 64-bit PUSH, register POP, LEAVE, NOP and ENDBR64. Only selected operand forms are supported. Do not rely on architecturally undefined flags. Division checks zero divisors and quotient overflow. FS and GS references can lift but require a thread environment for export. Atomic semantics remain unsupported.
-- **Data movement** includes CLD, STD, directional MOVSB/W/D/Q with 64-bit addresses and optional REP, with a separate 50,000-element runner budget. Legacy XMM support includes MOVD/Q, MOVDQA/U, MOVAPS/UPS/APD/UPD, bitwise AND/OR/XOR, PADDQ, PSUBQ, PUNPCKLQDQ/HQDQ and SHUFPD. Aligned memory forms check alignment. Selected VEX moves, logic, VPADDD/Q, VPSUBD/Q, VPMULLD and VZEROUPPER support 128/256-bit data. Legacy PADDD, PSUBD and PMULLD are also supported.
-- **Floating point** includes selected scalar SSE moves, comparisons, signed integer conversions, precision changes and ADD/SUB/MUL/DIV on single and double values. Packed SSE and AVX arithmetic uses explicit lanes. Generated C disables contraction. MXCSR modes, exception flags and exact NaN payloads remain outside validation.
-- **Discovery** propagates constants through a worklist and joins agreeing predecessor values. A second block-local analysis considers small masks, conditional alternatives and read-only tables with at most 64 values per set. Candidates can be spurious. A trace records concrete visited addresses and call targets in SQLite. **Explore** or `explore DIR HEX [ARGS : WORDS]` varies scalar inputs or buffer contents for up to 128 probes, records new paths, merges observed indirect calls and jumps and repeats discovery. Set saturation in project.toml to 1–64 consecutive probes without new edges (default 12). Bounded relative jump tables use guarded targets. Saturation cannot prove all dynamic targets were found.
+- **Integer coverage** includes GPR aliases, MOV, MOVZX, MOVSX, MOVSXD, LEA, ADD, ADC, SUB, SBB, INC, DEC, NEG, AND, OR, XOR, NOT, TEST, CMP, MUL, IMUL, DIV, IDIV, SHL, SHR, SAR, CWD, CDQ, CQO, CDQE, ROL, ROR, CLC, STC, CMC, BSWAP, register and memory BT/BTC/BTR/BTS, BSF, BSR, CMOVcc, SETcc, Jcc, JMP, near CALL, plain RET, 64-bit PUSH, register POP, LEAVE, NOP and ENDBR64. Only selected operand forms are supported. Do not rely on architecturally undefined flags. Division checks zero divisors and quotient overflow. FS and GS references can lift but require a thread environment for export. Aligned memory XCHG and selected LOCK forms of CMPXCHG, XADD, ADD, SUB, INC, DEC, AND, OR and XOR lower to sequentially consistent GCC atomic operations. Tests compare single-threaded results, flags and memory with Unicorn. Guest thread scheduling, contention and unaligned atomic access remain unsupported.
+- **Data movement** includes CLD, STD, directional MOVSB/W/D/Q and STOSB/W/D/Q with 64-bit addresses and optional REP, with a separate 50,000-element runner budget. Legacy XMM support includes MOVD/Q, MOVDQA/U, MOVAPS/UPS/APD/UPD, bitwise AND/OR/XOR, PADDQ, PSUBQ, PUNPCKLQDQ/HQDQ and SHUFPD. Aligned memory forms check alignment. Selected VEX moves, logic, VPADDD/Q, VPSUBD/Q, VPMULLD and VZEROUPPER support 128/256-bit data. Legacy PADDD, PSUBD, PMULLD, PSLLDQ, PSRLDQ, PSHUFD, low and high unpack operations and selected legacy and VEX PCMPEQ and PCMPGT forms also lift.
+- **Floating point** includes selected scalar SSE moves, min/max, comparisons, signed integer conversions, precision changes and ADD/SUB/MUL/DIV on single and double values. Packed SSE and AVX arithmetic uses explicit lanes. Generated C disables contraction. MXCSR modes, exception flags and exact NaN payloads remain outside validation.
+- **Discovery** propagates constants through a worklist and joins agreeing predecessor values. A second worklist joins finite sets across branches and loops, propagates SysV callee-saved registers and widens unstable loops to unknown. It uses masks, unsigned range checks, conditional alternatives and read-only tables with up to 256 values per set. ELF RELA and packed RELR evidence identifies address-taken code and relocated callback tables. Direct code generation checks up to 64 candidate call targets at each site and traps on a missing target. Candidates can be spurious. A trace records concrete visited addresses and call targets in SQLite. Discover merges observed calls by instruction address and refreshes older indirect analysis on demand. **Explore** or `explore DIR HEX [ARGS : WORDS]` varies scalar inputs or buffer contents for up to 128 probes, records new paths, merges observed indirect calls and jumps and repeats discovery. Set saturation in project.toml to 1–64 consecutive probes without new edges (default 12). Bounded relative jump tables use guarded targets. Saturation cannot prove all dynamic targets were found.
 - **Tracing** runs a Python Unicorn helper on a verified copy of an x86-64 ELF. Load segments are read-only, limited to 64 MiB. Each case gets a fresh 64 KiB stack and buffer, a return sentinel and a 50,000-instruction limit. No dynamic loader, imports, system calls or OS emulation. Only use trusted projects and fixtures in a controlled environment.
 - **Static export** translates the reachable SSA blocks to C procedures with direct branches and calls, checked return addresses and a depth limit of 1,024. GCC allocates registers and uses LTO at -O3. Function export retains a bounded dispatcher for fallback and comparison. Inspect the automatic and dispatcher sources with `ssa-c` and `ssa-reference`. Limits are 128 functions, 4,096 input instructions, 1 MiB of ELF .rodata and 50,000 dispatched blocks per run. Unsupported instructions and missing direct successors stop generation. Unknown transfers and unmapped accesses fail at runtime. This produces a function runner with an argument adapter. For process inputs and libc see Hosted above.
 - **Differential validation** checks RAX and all 256 buffer bytes from the dispatcher and eligible direct builds against Unicorn on the seed and 96 generated cases before publishing. Buffer mode keeps argument values including lengths fixed and varies the words. Scalar mode varies registers. Use bounded workloads. Passing cases give evidence for tested inputs only. Registers other than RAX, external side effects and resource usage are outside this comparison.
@@ -94,17 +121,23 @@ Select **SSA** to inspect block arguments, values and exits. **Trace** and **SSA
 
 ### Measure lift coverage
 
-Choose **Coverage** or run `target/debug/omskap-core coverage DIR`. The report counts candidates that lift, how many of these have incomplete discovery, and the first unsupported operation for each failed lift. It also counts values removed by a trial simplification. Pause, resume and cancel work between functions in GPUI.
+Choose **Coverage** or run `target/debug/omskap-core coverage DIR`. The report counts candidates that lift, how many of these have incomplete discovery, and the first unsupported operation for each failed lift. The report also counts indirect sites with discovered code targets, observed call sites and values removed by trial simplification. Counts include candidates in partial functions. GPUI checks controls between results and may finish a pending batch first.
 
 Local Linux samples with default discovery limits gave the following results. Hash prefixes identify the input builds. The counts can change with compiler, binary version and discovery settings.
 
 | Program | SHA-256 prefix | Candidates | Lifted | Partial among lifted |
 | --- | --- | ---: | ---: | ---: |
-| ls | 833d6f9cf3ed | 437 | 427 | 291 |
-| cat | 8a5c20c3400a | 172 | 171 | 128 |
-| sort | 4bf4f14424fa | 377 | 369 | 247 |
+| ls | 833d6f9cf3ed | 443 | 441 | 299 |
+| cat | 8a5c20c3400a | 175 | 174 | 130 |
+| sort | 4bf4f14424fa | 381 | 378 | 253 |
 
 These counts describe the instructions reached by discovery. Even a complete lift can depend on unavailable imports, TLS, process startup or other runtime state. All three utilities still rely on binary rewriting for the application tests.
+
+### Analysis scaling
+
+CLI coverage reads one SQLite snapshot in batches of 64 encoded function bodies. Workers deserialize, lift and simplify independently, then merge counts and lowest blocker addresses deterministically. GPUI uses parallel lifting on its in-memory project. Set RAYON_NUM_THREADS to control the worker pool.
+
+A local debug-build comparison on the same 4,096-candidate /usr/bin/python3 snapshot (SHA-256 prefix 889c603f0d17) produced byte-identical reports before and after batching. Median wall time across three alternating runs fell from 6.45 to 3.91 seconds and median peak RSS from 79.7 to 23.0 MiB. Concurrent builds and shared CPU load introduce timing noise. The subsequent atomic and exchange implementation raised lifting on that snapshot from 3,932 to 4,070 candidates, including 624 partial lifts. This sample hit the discovery cap. It measures analysis only.
 
 ### Reproduce the vertical slice
 
@@ -230,7 +263,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --locked
 cargo test --workspace --locked
-# Include Unicorn, BOLT, Bubblewrap and hardware tests on a compatible host
+# Full local suite also requires the Debian utilities listed above,
+# Unicorn, BOLT, Bubblewrap and AVX2 for the hardware comparison
 OMSKAP_PYTHON="$PWD/.venv/bin/python" cargo test --workspace --locked -- --include-ignored
 ```
 

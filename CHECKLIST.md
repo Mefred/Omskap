@@ -43,18 +43,24 @@
 - [x] Selected SSE floating-point operations, packed arithmetic and AVX2 lanes. Hardware differential test covers a stripped application across 20 cases.
 - [x] Typed u32 proposals with isolated compilation, counterexample correction, reviewed version selection, export revalidation and rollback using an offline test provider.
 - [x] Indexed CLI inspection of one function with streaming input verification. Regression test confirms unrelated corrupt rows do not prevent inspection.
+- [x] Four installed stripped Debian utilities recompiled from SSA and statically linked. All 51 isolated comparisons passed. GPUI Auto build verified with lessecho under Xvfb.
+- [x] Standard streams via ELF COPY relocations, opaque file handles, selected stdio operations and checked integer and string formatting. Tested stack varargs and output files with and without fortification.
+- [x] Inter-block bounded target sets, RELA and RELR evidence, relocated callback tables and guarded native multi-target calls. Missing-target regression preserves the prior artifact.
+- [x] Per-site emulated call evidence, persisted indirect analysis version and CLI and GPUI indirect coverage counters.
+- [x] Rotates, carry control, byte swaps, memory bit strings, directional STOS, SSE permutations and packed comparisons. Aligned atomic operations tested against Unicorn in single-threaded code.
+- [x] Streaming SQLite coverage and parallel lifting with deterministic report aggregation. Measured memory and timing on a 4,096-candidate Python snapshot.
 
 ## Partial
 
 - [ ] UI project management uses Zenity for file, search and model dialogs. New and Open dialog flows need full desktop regression tests. Discovery reports counts while running. Pause/resume/cancel act between functions. No task queue or full log viewer.
 - [ ] One-hop call navigation shows up to 12 neighbors. GPUI provides block links without a graphical block layout. Symbols, entry, unwind records and direct calls are tracked together on each candidate. No calibrated confidence.
-- [ ] Open loads all function bodies. Reports and drafts share a serialized history row. Full lazy loading, per-analysis version invalidation and crash recovery across SQLite, TOML and artifact publication remain open.
+- [ ] Open loads all function bodies. Reports and drafts share a serialized history row. Full lazy loading, dependency invalidation beyond indirect discovery and crash recovery across SQLite, TOML and artifact publication remain open.
 - [ ] OpenAI Responses API transport implemented. Live credentials and streaming unverified. Per-project model, effort, output limit and optional estimated budget. One GUI operation at a time. No automatic retries or provider-wide limiter. Cancellation waits for stream activity.
 - [ ] Free-form drafts remain review-only. General candidate diffs, validation and rollback beyond pure u32 code remain open. Neighbor summaries are available without a recovered type system.
 - [ ] CPU target toggle and optimization level affect GCC. Meteor Lake uses an approximate tune. Graphics selections are descriptive. No performance guarantee or statistical benchmark suite.
 - [ ] Basic validation covers scalar u32 and four-word buffers. SSA validation compares RAX and 256 bytes under bounded deterministic inputs. Hosted process checks depend on selected workloads and a flat filesystem. No general memory, side-effect or resource comparison.
 - [ ] Runtime probes are bounded function emulation. Full process tracing, dynamic loading, arbitrary indirect jumps and path-directed input generation remain open.
-- [ ] SSA handles selected integer and vector operations. Missing forms, undefined flags, stack unwinding, ABI recovery, custom TLS and general memory mappings limit compilation.
+- [ ] SSA handles selected integer and vector operations. Missing forms, multithreading, unaligned atomics, undefined flags, stack unwinding, ABI recovery, custom TLS and general memory mappings limit compilation.
 - [ ] Additional relocations, unresolved imports, raw system calls and full SSA reconstruction of the installed GNU utilities. BOLT preserves parts of the input and its runtime.
 - [ ] BOLT profile input is wired but untested. Profile collection and repeatable application performance analysis remain open.
 
