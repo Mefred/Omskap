@@ -20,7 +20,8 @@ impl Op {
                 }
             }
             Self::BitIndex(a, _) | Self::RequireAligned(a, _) | Self::SignExtend(a, _) => visit(a),
-            Self::Bin(_, a, b)
+            Self::Float(_, _, a, b)
+            | Self::Bin(_, a, b)
             | Self::MulHigh { a, b, .. }
             | Self::SignedMulOverflow(a, b, _)
             | Self::Load {

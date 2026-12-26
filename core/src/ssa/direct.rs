@@ -116,7 +116,7 @@ pub(super) fn emit(
     writeln!(
         text,
         "static U recovered(const U a[6]) {{
-        U s[57]={{0}}; fuel=HOSTED?50000000:50000; init_state(s,a);
+        U s[89]={{0}}; fuel=HOSTED?50000000:50000; init_state(s,a);
         if(f{root}(s,0)!=STOP || (!PROCESS && s[5]!=STACK+65536)) abort();
         return s[1];
     }}"

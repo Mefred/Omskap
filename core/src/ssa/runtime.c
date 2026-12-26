@@ -55,6 +55,14 @@ static U copy_elements(U dst,U src,U count,U stride,U bytes){
     }
     return 0;
 }
+// Preserve raw lane bits, including signed zero. Guard conversions before
+// casting so out-of-range or unordered input produces integer indefinite.
+static float as_f32(U v){float x;memcpy(&x,&v,4);return x;}
+static double as_f64(U v){double x;memcpy(&x,&v,8);return x;}
+static U bits32(float x){uint32_t v;memcpy(&v,&x,4);return v;}
+static U bits64(double x){U v;memcpy(&v,&x,8);return v;}
+static U trunc32(double x){return x>=-0x1p31 && x<0x1p31 ? (uint32_t)(int32_t)x : 0x80000000ULL;}
+static U trunc64(double x){return x>=-0x1p63 && x<0x1p63 ? (U)(int64_t)x : 0x8000000000000000ULL;}
 static U sext(U x,unsigned w) {
     U sign=UINT64_C(1)<<(w-1);
     return (x^sign)-sign;

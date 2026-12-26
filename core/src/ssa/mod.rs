@@ -32,7 +32,22 @@ pub enum Binary {
     Lt,
 }
 #[derive(Clone, Copy, Debug, Serialize, Hash, PartialEq, Eq)]
+pub enum Fp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Less,
+    Equal,
+    Unordered,
+    FromSigned,
+    Truncate32,
+    Truncate64,
+    Convert,
+}
+#[derive(Clone, Copy, Debug, Serialize, Hash, PartialEq, Eq)]
 pub enum Op {
+    Float(Fp, u8, Id, Id),
     Param(Slot),
     Const(u64),
     Bin(Binary, Id, Id),
@@ -172,6 +187,7 @@ impl Graph {
                         width,
                         signed,
                     } => format!("{}mulhi{width} %{a}, %{b}", if signed { "s" } else { "u" }),
+                    Op::Float(op, w, a, b) => format!("f{w}.{op:?} %{a}, %{b}"),
                     Op::Param(n) => format!("state[{n}]"),
                     Op::Const(n) => format!("0x{n:x}"),
                     Op::Bin(op, a, c) => format!("{op:?} %{a}, %{c}"),

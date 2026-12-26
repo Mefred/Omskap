@@ -431,6 +431,68 @@ impl Builder {
                     self.put(R::RCX, zero)?;
                 }
             }
+            M::Movss
+            | M::Movsd
+            | M::Addss
+            | M::Addsd
+            | M::Subss
+            | M::Subsd
+            | M::Mulss
+            | M::Mulsd
+            | M::Divss
+            | M::Divsd
+            | M::Comiss
+            | M::Ucomiss
+            | M::Comisd
+            | M::Ucomisd
+            | M::Cvtsi2ss
+            | M::Cvtsi2sd
+            | M::Cvttss2si
+            | M::Cvttsd2si
+            | M::Cvtss2sd
+            | M::Cvtsd2ss => self.scalar_float(i)?,
+            M::Vzeroupper => {
+                let zero = self.k(0);
+                for n in 57..89 {
+                    self.set(n, zero);
+                }
+            }
+            M::Movhps | M::Movlps | M::Movhlps | M::Movlhps | M::Movhpd | M::Movlpd => {
+                self.half_move(i)?
+            }
+            M::Paddd
+            | M::Psubd
+            | M::Pmulld
+            | M::Addps
+            | M::Subps
+            | M::Mulps
+            | M::Divps
+            | M::Addpd
+            | M::Subpd
+            | M::Mulpd
+            | M::Divpd
+            | M::Vmovaps
+            | M::Vmovups
+            | M::Vmovapd
+            | M::Vmovupd
+            | M::Vmovdqu
+            | M::Vmovdqa
+            | M::Vpxor
+            | M::Vpand
+            | M::Vpor
+            | M::Vpaddq
+            | M::Vpsubq
+            | M::Vpaddd
+            | M::Vpsubd
+            | M::Vpmulld
+            | M::Vaddps
+            | M::Vsubps
+            | M::Vmulps
+            | M::Vdivps
+            | M::Vaddpd
+            | M::Vsubpd
+            | M::Vmulpd
+            | M::Vdivpd => self.packed(i)?,
             M::Punpcklqdq
             | M::Punpckhqdq
             | M::Shufpd

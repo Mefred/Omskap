@@ -192,7 +192,7 @@ fn reconstruct_one(
         None
     };
     let context = json!({
-        "ssa_excerpt":ssa,"ssa_slots":"0 memory, 1-16 RAX RCX RDX RBX RSP RBP RSI RDI R8-R15, 17-21 CF ZF SF OF PF, 22-23 FS.base GS.base, 24-55 XMM0-XMM15 low/high pairs, 56 DF",
+        "ssa_excerpt":ssa,"ssa_slots":"0 memory, 1-16 RAX RCX RDX RBX RSP RBP RSI RDI R8-R15, 17-21 CF ZF SF OF PF, 22-23 FS.base GS.base, 24-55 XMM0-XMM15 low/high pairs, 56 DF, 57-88 upper YMM pairs",
         "indirect_candidates":f.candidate_calls.iter().take(8).map(|(site,targets)|(*site,targets.iter().take(8).collect::<Vec<_>>())).collect::<Vec<_>>(),
         "platform":c.source,"address":address,"neighbors":neighbors,
         "instructions":f.code.iter().take(128).collect::<Vec<_>>(),

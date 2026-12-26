@@ -56,3 +56,8 @@ long signed_parts(long a, unsigned long b) {
     long d = (long)(b & 65535) + 2;
     return (a / d) ^ (a % d);
 }
+
+unsigned scale(int x, int y) {
+    double z = (double)x * 0.5 + y;
+    return z > 1.0 ? (unsigned)(int)(z / 2.0) : 0;
+}

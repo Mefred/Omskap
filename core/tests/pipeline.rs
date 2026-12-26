@@ -719,6 +719,7 @@ fn ssa_static_exports_execute_calls_frames_and_indexed_updates() -> Result<()> {
             ("wide", "10 1 3 2 5 6", "21"),
             ("quotient", "99 6 4", "15"),
             ("signed_parts", "99 5", "15"),
+            ("scale", "12 4", "5"),
             (
                 "sort_words",
                 "@ 10 : 9 0 8 2 3 1 8 7 4 5",
@@ -1242,5 +1243,49 @@ fn isolated_candidate_corrects_revalidates_and_rolls_back() -> Result<()> {
     assert_eq!(active(&p, address), None);
     propose(&mut p, address, 2, &provider, &mut |_, _| true)?;
     assert_eq!(provider.0.get(), 2);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Linux user namespaces, bubblewrap and an AVX2 host"]
+fn hosted_app_vector_lanes_are_validated_against_hardware() -> Result<()> {
+    if !is_x86_feature_detected!("avx2") {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("vectors");
+    assert!(
+        Command::new("gcc")
+            .args([
+                "-s",
+                "-O2",
+                "-mavx2",
+                "-fno-stack-protector",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/vectors.c"),
+                "-o"
+            ])
+            .arg(&input)
+            .status()?
+            .success()
+    );
+    let mut p = Project::create(dir.path().join("project"), &input)?;
+    p.discover(|_, _| true)?;
+    let mut cases = String::new();
+    let mut state = 179u32;
+    for n in 0..12 {
+        let bytes = (0..64)
+            .map(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                char::from(65 + ((state >> 16) % 26) as u8)
+            })
+            .collect::<String>();
+        cases += &format!("[[case]]\nname='lanes-{n}'\nstdin='{bytes}'\nstatus=0\n");
+    }
+    fs::write(p.dir.join("cases.toml"), cases)?;
+    let report = omskap_core::application::automatic(&mut p, |_| true)?;
+    assert!(
+        report.starts_with("hosted-") && report.contains("20 isolated cases passed"),
+        "{report}"
+    );
     Ok(())
 }

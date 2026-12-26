@@ -43,6 +43,29 @@ fn expression(op: Op) -> String {
             ..
         } => format!("copy_elements(v{dst},v{src},v{count},v{stride},{bytes})"),
         Op::RequireAligned(a, n) => format!("aligned(v{a},{n})"),
+        Op::Float(op, w, a, b) => {
+            let x = format!("as_f{w}(v{a})");
+            let y = format!("as_f{w}(v{b})");
+            match op {
+                Fp::Less => format!("{x} < {y}"),
+                Fp::Equal => format!("{x} == {y}"),
+                Fp::Unordered => format!("__builtin_isunordered({x},{y})"),
+                Fp::FromSigned => format!("bits{w}((int64_t)v{a})"),
+                Fp::Truncate32 => format!("trunc32({x})"),
+                Fp::Truncate64 => format!("trunc64({x})"),
+                Fp::Convert => format!("bits{}({x})", 96 - w),
+                _ => {
+                    let symbol = match op {
+                        Fp::Add => "+",
+                        Fp::Sub => "-",
+                        Fp::Mul => "*",
+                        Fp::Div => "/",
+                        _ => unreachable!(),
+                    };
+                    format!("bits{w}({x} {symbol} {y})")
+                }
+            }
+        }
         Op::Param(n) => format!("s[{n}]"),
         Op::Const(n) => format!("{n}ULL"),
         Op::Bin(op, a, b) => {
@@ -254,7 +277,7 @@ fn unit(p: &Project, root: u64, process: bool, direct: bool) -> Result<String> {
     }
     writeln!(
         text,
-        "static U recovered(const U a[6]) {{ U s[57]={{0}},pc={root}ULL;
+        "static U recovered(const U a[6]) {{ U s[89]={{0}},pc={root}ULL;
     init_state(s,a); for(unsigned fuel=50000;fuel;--fuel) switch(pc) {{"
     )?;
     for g in graphs.values() {
@@ -429,7 +452,7 @@ pub(super) fn compile(p: &Project, cwd: &std::path::Path, code: String) -> Resul
     let (tune, profile) = native::tuning(&p.config.cpu)?;
     let level = if p.config.optimize { "-O3" } else { "-O0" };
     let mut command = Command::new("timeout");
-    command.args(["60", "cc", "-static", level, tune]);
+    command.args(["60", "cc", "-static", "-ffp-contract=off", level, tune]);
     if p.config.optimize {
         command.arg("-flto");
     }
