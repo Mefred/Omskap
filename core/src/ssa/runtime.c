@@ -45,12 +45,12 @@ static U store(U a,U x,U n) {
 }
 // Preserve overlapping string-copy behavior, including backwards walks.
 static U copies_left;
-static U copy_elements(U dst,U src,U count,U stride,U bytes){
+static U copy_elements(U dst,U src,U count,U stride,U bytes,int fill){
     if(count>copies_left) { fputs("copy budget exhausted\n",stderr);exit(5); }
     copies_left-=count;
     for(U i=0;i<count;++i){
-        store(dst,load(src,bytes),bytes);
-        src+=stride;
+        store(dst,fill?src:load(src,bytes),bytes);
+        if(!fill)src+=stride;
         dst+=stride;
     }
     return 0;

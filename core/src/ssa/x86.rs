@@ -373,6 +373,61 @@ impl Builder {
             M::Movq | M::Movd if i.op0_register().is_xmm() || i.op1_register().is_xmm() => {
                 self.move_scalar(i)?
             }
+            M::Clc | M::Stc | M::Cmc => {
+                let cf = if i.mnemonic() == M::Cmc {
+                    let old = self.get(CF);
+                    self.imm(Xor, old, 1)
+                } else {
+                    self.k(u64::from(i.mnemonic() == M::Stc))
+                };
+                self.set(CF, cf);
+            }
+            M::Rol | M::Ror => {
+                let w = Self::width(i, 0)?;
+                let a = self.read(i, 0)?;
+                let n = self.read(i, 1)?;
+                let masked = self.imm(And, n, if w == 64 { 63 } else { 31 });
+                let count = self.imm(And, masked, (w - 1).into());
+                let width = self.k(w.into());
+                let inverse = self.bin(Sub, width, count);
+                let left = i.mnemonic() == M::Rol;
+                let lo = self.bin(Shl, a, if left { count } else { inverse });
+                let hi = self.bin(Shr, a, if left { inverse } else { count });
+                let combined = self.bin(Or, lo, hi);
+                let result = self.trunc(combined, w);
+                let cf = self.bit(result, if left { 0 } else { w - 1 });
+                let msb = self.bit(result, w - 1);
+                let next = if left { cf } else { self.bit(result, w - 2) };
+                let of = self.bin(Xor, msb, next);
+                for (slot, new) in [(CF, cf), (OF, of)] {
+                    let old = self.get(slot);
+                    let value = self.node(Op::Select(masked, new, old));
+                    self.set(slot, value);
+                }
+                self.write(i, result)?;
+            }
+            M::Bswap => {
+                let w = Self::width(i, 0)?;
+                ensure!(matches!(w, 32 | 64), "Invalid BSWAP width");
+                let a = self.read(i, 0)?;
+                let mut result = self.k(0);
+                for offset in (0..w).step_by(8) {
+                    let shifted = self.imm(Shr, a, offset.into());
+                    let byte = self.trunc(shifted, 8);
+                    let placed = self.imm(Shl, byte, (w - 8 - offset).into());
+                    result = self.bin(Or, result, placed);
+                }
+                self.write(i, result)?;
+            }
+            M::Pslldq
+            | M::Psrldq
+            | M::Punpcklbw
+            | M::Punpckhbw
+            | M::Punpcklwd
+            | M::Punpckhwd
+            | M::Punpckldq
+            | M::Punpckhdq
+            | M::Pshufd => self.permute(i)?,
             M::Bsf | M::Bsr => {
                 let src = self.read(i, 1)?;
                 let prev = self.read(i, 0)?;
@@ -387,17 +442,26 @@ impl Builder {
                 let direction = self.k(u64::from(i.mnemonic() == M::Std));
                 self.set(DF, direction);
             }
-            M::Movsb | M::Movsw | M::Movsd | M::Movsq
-                if i.op0_kind() == K::MemoryESRDI && i.op1_kind() == K::MemorySegRSI =>
+            M::Movsb
+            | M::Movsw
+            | M::Movsd
+            | M::Movsq
+            | M::Stosb
+            | M::Stosw
+            | M::Stosd
+            | M::Stosq
+                if i.op0_kind() == K::MemoryESRDI
+                    && matches!(i.op1_kind(), K::MemorySegRSI | K::Register) =>
             {
                 ensure!(
                     !matches!(i.memory_segment(), R::FS | R::GS),
                     "Segmented string copy"
                 );
+                let fill = i.op1_kind() == K::Register;
                 let bytes = match i.mnemonic() {
-                    M::Movsb => 1,
-                    M::Movsw => 2,
-                    M::Movsd => 4,
+                    M::Movsb | M::Stosb => 1,
+                    M::Movsw | M::Stosw => 2,
+                    M::Movsd | M::Stosd => 4,
                     _ => 8,
                 };
                 let repeated = i.has_rep_prefix() || i.has_repne_prefix();
@@ -406,7 +470,7 @@ impl Builder {
                 } else {
                     self.k(1)
                 };
-                let src = self.reg(R::RSI)?;
+                let src = self.reg(if fill { R::RAX } else { R::RSI })?;
                 let dst = self.reg(R::RDI)?;
                 let backwards = self.get(DF);
                 let up = self.k(bytes as u64);
@@ -414,6 +478,7 @@ impl Builder {
                 let stride = self.node(Op::Select(backwards, down, up));
                 let memory = self.get(MEM);
                 let effect = self.node(Op::Copy {
+                    fill,
                     memory,
                     src,
                     dst,
@@ -423,16 +488,23 @@ impl Builder {
                 });
                 self.set(MEM, effect);
                 let delta = self.bin(Mul, count, stride);
-                let next_src = self.bin(Add, src, delta);
+
                 let next_dst = self.bin(Add, dst, delta);
-                self.put(R::RSI, next_src)?;
+                if !fill {
+                    let next_src = self.bin(Add, src, delta);
+                    self.put(R::RSI, next_src)?;
+                }
                 self.put(R::RDI, next_dst)?;
                 if repeated {
                     let zero = self.k(0);
                     self.put(R::RCX, zero)?;
                 }
             }
-            M::Movss
+            M::Minss
+            | M::Maxss
+            | M::Minsd
+            | M::Maxsd
+            | M::Movss
             | M::Movsd
             | M::Addss
             | M::Addsd
@@ -461,7 +533,23 @@ impl Builder {
             M::Movhps | M::Movlps | M::Movhlps | M::Movlhps | M::Movhpd | M::Movlpd => {
                 self.half_move(i)?
             }
-            M::Paddd
+            M::Pcmpeqb
+            | M::Pcmpeqw
+            | M::Pcmpeqd
+            | M::Pcmpeqq
+            | M::Vpcmpeqb
+            | M::Vpcmpeqw
+            | M::Vpcmpeqd
+            | M::Vpcmpeqq
+            | M::Pcmpgtb
+            | M::Pcmpgtw
+            | M::Pcmpgtd
+            | M::Pcmpgtq
+            | M::Vpcmpgtb
+            | M::Vpcmpgtw
+            | M::Vpcmpgtd
+            | M::Vpcmpgtq
+            | M::Paddd
             | M::Psubd
             | M::Pmulld
             | M::Addps
@@ -514,9 +602,29 @@ impl Builder {
             | M::Orpd
             | M::Paddq
             | M::Psubq => self.vector(i)?,
-            M::Bt | M::Btc | M::Bts | M::Btr if i.op0_kind() == K::Register => {
-                let a = self.read(i, 0)?;
+            M::Bt | M::Btc | M::Bts | M::Btr => {
+                let w = Self::width(i, 0)?;
                 let b = self.read(i, 1)?;
+                // A register offset into memory indexes a signed bit string.
+                // Immediate forms only select within the addressed word.
+                let mut address = None;
+                let a = if i.op0_kind() == K::Memory {
+                    let mut base = self.addr(i)?;
+                    if i.op1_kind() == K::Register {
+                        ensure!(
+                            !i.memory_base().is_gpr32() && !i.memory_index().is_gpr32(),
+                            "32-bit bit-string address"
+                        );
+                        let signed = self.node(Op::SignExtend(b, w));
+                        let words = self.imm(Sar, signed, w.trailing_zeros().into());
+                        let delta = self.imm(Mul, words, (w / 8).into());
+                        base = self.bin(Add, base, delta);
+                    }
+                    address = Some(base);
+                    self.load(base, w / 8)
+                } else {
+                    self.read(i, 0)?
+                };
                 let pos = self.imm(And, b, (Self::width(i, 0)? - 1).into());
                 let v = self.bin(Shr, a, pos);
                 let bit = self.imm(And, v, 1);
@@ -532,7 +640,11 @@ impl Builder {
                             self.bin(And, a, keep)
                         }
                     };
-                    self.write(i, value)?;
+                    if let Some(addr) = address {
+                        self.store(addr, value, w / 8);
+                    } else {
+                        self.write(i, value)?;
+                    }
                 }
             }
             M::Mov | M::Movzx | M::Movsx | M::Movsxd | M::Lea => {

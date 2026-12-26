@@ -55,6 +55,7 @@ pub enum Op {
     RequireAligned(Id, u8),
     BitIndex(Id, bool),
     Copy {
+        fill: bool,
         memory: Id,
         src: Id,
         dst: Id,
@@ -163,6 +164,7 @@ impl Graph {
                         format!("{} %{a}", if reverse { "msb" } else { "lsb" })
                     }
                     Op::Copy {
+                        fill,
                         memory,
                         src,
                         dst,
@@ -170,7 +172,8 @@ impl Graph {
                         stride,
                         bytes,
                     } => format!(
-                        "copy{bytes} %{memory}, [%{src}] to [%{dst}], count %{count}, stride %{stride}"
+                        "{}{bytes} %{memory}, %{src} to [%{dst}], count %{count}, stride %{stride}",
+                        if fill { "fill" } else { "copy" }
                     ),
                     Op::RequireAligned(a, n) => format!("require_align {n}, %{a}"),
                     Op::Param(22) => "state[22] (FS.base)".into(),

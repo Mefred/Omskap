@@ -35,13 +35,17 @@ fn expression(op: Op) -> String {
             }
         }
         Op::Copy {
+            fill,
             src,
             dst,
             count,
             stride,
             bytes,
             ..
-        } => format!("copy_elements(v{dst},v{src},v{count},v{stride},{bytes})"),
+        } => format!(
+            "copy_elements(v{dst},v{src},v{count},v{stride},{bytes},{})",
+            fill as u8
+        ),
         Op::RequireAligned(a, n) => format!("aligned(v{a},{n})"),
         Op::Float(op, w, a, b) => {
             let x = format!("as_f{w}(v{a})");

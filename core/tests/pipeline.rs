@@ -1488,3 +1488,15 @@ fn hosted_app_installed_stripped_utilities() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires requirements-trace.txt"]
+fn rotate_permute_and_directional_fill_match_unicorn() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "permutation.S");
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    let seed = omskap_core::probe::Case::parse("@ : 256 23 0 8 9999 17 32 7")?;
+    let report = omskap_core::ssa::backend::export(&mut p, entry, &seed)?;
+    assert!(report.contains("direct CFG + dispatcher"), "{report}");
+    Ok(())
+}
