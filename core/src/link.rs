@@ -1,0 +1,151 @@
+//! Resolve ELF dynamic relocations in guest virtual address space. No host
+//! addresses or symbol names from the input are interpolated into C code.
+use super::*;
+use iced_x86::Mnemonic;
+use object::{ObjectSymbolTable, RelocationFlags, RelocationTarget, elf};
+#[derive(Default)]
+pub(crate) struct Links {
+    pub slots: BTreeMap<u64, String>,
+    pub stubs: BTreeMap<u64, String>,
+    pub relative: BTreeMap<u64, u64>,
+    pub other: BTreeMap<u64, u32>,
+}
+impl Links {
+    pub fn parse(file: &object::File<'_>) -> Result<Self> {
+        let mut links = Self::default();
+        if let Some(relocations) = file.dynamic_relocations() {
+            for (address, r) in relocations {
+                let RelocationFlags::Elf { r_type } = r.flags() else {
+                    continue;
+                };
+                match r_type {
+                    elf::R_X86_64_RELATIVE => {
+                        links.relative.insert(address, r.addend() as u64);
+                    }
+                    elf::R_X86_64_GLOB_DAT | elf::R_X86_64_JUMP_SLOT | elf::R_X86_64_64 => {
+                        let RelocationTarget::Symbol(index) = r.target() else {
+                            continue;
+                        };
+                        let sym = file
+                            .dynamic_symbol_table()
+                            .context("Missing dynamic symbols")?
+                            .symbol_by_index(index)?;
+                        if sym.is_undefined() {
+                            links.slots.insert(address, sym.name()?.to_owned());
+                        } else {
+                            links
+                                .relative
+                                .insert(address, sym.address().wrapping_add_signed(r.addend()));
+                        }
+                    }
+                    _ => {
+                        links.other.insert(address, r_type);
+                    }
+                }
+            }
+        }
+        for section in file
+            .sections()
+            .filter(|s| matches!(s.name(), Ok(".plt" | ".plt.sec" | ".plt.got")))
+        {
+            let mut start = None;
+            for ins in Decoder::with_ip(64, section.data()?, section.address(), 0) {
+                if ins.is_jmp_near_indirect()
+                    && ins.is_ip_rel_memory_operand()
+                    && let Some(name) = links.slots.get(&ins.ip_rel_memory_address())
+                {
+                    links.stubs.insert(start.unwrap_or(ins.ip()), name.clone());
+                }
+                start = (ins.mnemonic() == Mnemonic::Endbr64).then_some(ins.ip());
+            }
+        }
+        Ok(links)
+    }
+    pub fn target(&self, i: &iced_x86::Instruction) -> Option<(u64, &str)> {
+        let (map, key) = if i.is_ip_rel_memory_operand() {
+            (&self.slots, i.ip_rel_memory_address())
+        } else {
+            (&self.stubs, i.near_branch_target())
+        };
+        Some((key, map.get(&key)?))
+    }
+    pub fn main(&self, p: &Project) -> Result<u64> {
+        let mut f = p
+            .data
+            .functions
+            .get(&p.config.entry)
+            .context("Scan entry first")?
+            .clone();
+        // The first SysV argument at the libc startup call names main.
+        let end = f
+            .code
+            .iter()
+            .position(|raw| {
+                let i = Decoder::with_ip(64, &raw.bytes, raw.ip, 0).decode();
+                (i.is_call_near() || i.is_call_near_indirect())
+                    && self
+                        .target(&i)
+                        .is_some_and(|(_, n)| n == "__libc_start_main")
+            })
+            .context("No resolved libc startup call")?;
+        let site = f.code[end].ip;
+        f.code.truncate(end + 1);
+        let g = ssa::Graph::lift(&f)?;
+        let constants = g.constants();
+        for (&ip, b) in &g.blocks {
+            if b.values.last().is_some_and(|v| v.ip == site)
+                && let Some(&id) = b.outputs.get(&8)
+                && let Some(value) = constants.get(&ip).and_then(|v| v[id])
+            {
+                return Ok(value);
+            }
+        }
+        anyhow::bail!("Cannot recover main argument at {site:x}")
+    }
+}
+
+pub fn report(p: &Project) -> Result<String> {
+    let bytes = p.input()?;
+    let file = object::File::parse(&*bytes)?;
+    if file.format() == object::BinaryFormat::Pe {
+        let mut lines = BTreeSet::new();
+        for import in file.imports()? {
+            lines.insert(format!(
+                "{} ! {}",
+                String::from_utf8_lossy(import.library()),
+                String::from_utf8_lossy(import.name())
+            ));
+        }
+        return Ok(format!(
+            "PE • {} imports • inspection only\n{}",
+            lines.len(),
+            lines.into_iter().collect::<Vec<_>>().join("\n")
+        ));
+    }
+    let links = Links::parse(&file)?;
+    let main = links
+        .main(p)
+        .map(|v| format!("{v:x}"))
+        .unwrap_or_else(|e| format!("{e}"));
+    let mut report = format!(
+        "ELF • main {main}\n{} dynamic slots • {} PLT stubs • {} local relocations • {} other\n",
+        links.slots.len(),
+        links.stubs.len(),
+        links.relative.len(),
+        links.other.len()
+    );
+    for (&addr, name) in &links.slots {
+        let support = if name == "__libc_start_main" {
+            "entry"
+        } else if ssa::host::adapter(name).is_some() {
+            "adapter"
+        } else {
+            "unbound"
+        };
+        report += &format!("{addr:x}  {name}  {support}\n");
+    }
+    for (addr, kind) in links.other {
+        report += &format!("{addr:x}  relocation {kind}  unbound\n");
+    }
+    Ok(report)
+}

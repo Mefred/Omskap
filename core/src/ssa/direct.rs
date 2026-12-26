@@ -11,7 +11,13 @@ fn transfer(g: &Graph, target: u64) -> String {
     }
 }
 
-pub(super) fn emit(text: &mut String, graphs: &BTreeMap<u64, Graph>, root: u64) -> Result<bool> {
+pub(super) fn emit(
+    text: &mut String,
+    graphs: &BTreeMap<u64, Graph>,
+    root: u64,
+    imports: Option<&BTreeMap<u64, String>>,
+) -> Result<bool> {
+    let bound = |t: &u64| graphs.contains_key(t) || imports.is_some_and(|m| m.contains_key(t));
     let mut targets = BTreeMap::new();
     for g in graphs.values() {
         let constants = g.constants();
@@ -21,20 +27,20 @@ pub(super) fn emit(text: &mut String, graphs: &BTreeMap<u64, Graph>, root: u64) 
                     let Some(t) = constants.get(&b.address).and_then(|v| v[target]) else {
                         return Ok(false);
                     };
-                    if !graphs.contains_key(&t) {
+                    if !bound(&t) {
                         return Ok(false);
                     }
                     targets.insert(b.address, t);
                 }
                 Exit::Indirect(_) => return Ok(false),
-                Exit::Jump(t) if !g.blocks.contains_key(&t) && !graphs.contains_key(&t) => {
+                Exit::Jump(t) if !g.blocks.contains_key(&t) && !bound(&t) => {
                     return Ok(false);
                 }
                 Exit::Branch {
                     taken, otherwise, ..
                 } if [taken, otherwise]
                     .iter()
-                    .any(|t| !g.blocks.contains_key(t) && !graphs.contains_key(t)) =>
+                    .any(|t| !g.blocks.contains_key(t) && !bound(t)) =>
                 {
                     return Ok(false);
                 }
@@ -53,7 +59,7 @@ pub(super) fn emit(text: &mut String, graphs: &BTreeMap<u64, Graph>, root: u64) 
         )?;
         for b in g.blocks.values() {
             writeln!(text, "b{}: {{ if(!fuel--) abort();", b.address)?;
-            backend::values(text, b)?;
+            backend::values(text, b, imports.is_some())?;
             match b.exit {
                 Exit::Jump(t) => writeln!(text, "{}", transfer(g, t))?,
                 Exit::Branch {
@@ -73,7 +79,14 @@ pub(super) fn emit(text: &mut String, graphs: &BTreeMap<u64, Graph>, root: u64) 
                         "if(v{target}!={t}ULL) abort(); U ret=f{t}(s,depth+1);
                         if(PROCESS && ret==STOP) return STOP;
                         if(ret!={resume}ULL) abort(); {}",
-                        transfer(g, resume)
+                        if imports
+                            .and_then(|map| map.get(t))
+                            .is_some_and(|name| host::terminates(name))
+                        {
+                            "abort();".into()
+                        } else {
+                            transfer(g, resume)
+                        }
                     )?;
                 }
                 Exit::Return(id) => writeln!(text, "return v{id};")?,
@@ -90,7 +103,7 @@ pub(super) fn emit(text: &mut String, graphs: &BTreeMap<u64, Graph>, root: u64) 
     writeln!(
         text,
         "static U recovered(const U a[6]) {{
-        U s[57]={{0}}; fuel=50000; init_state(s,a);
+        U s[57]={{0}}; fuel=HOSTED?50000000:50000; init_state(s,a);
         if(f{root}(s,0)!=STOP || (!PROCESS && s[5]!=STACK+65536)) abort();
         return s[1];
     }}"

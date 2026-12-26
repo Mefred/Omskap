@@ -1063,3 +1063,71 @@ fn function_mode_refuses_process_exit() -> Result<()> {
     );
     Ok(())
 }
+
+fn stream_project(options: &[&str]) -> Result<(tempfile::TempDir, Project)> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("stream");
+    assert!(
+        Command::new("gcc")
+            .args(options)
+            .args([
+                "-s",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/stream.c"),
+                "-o"
+            ])
+            .arg(&input)
+            .status()?
+            .success()
+    );
+    let mut p = Project::create(dir.path().join("project"), &input)?;
+    p.discover(|_, _| true)?;
+    fs::write(
+        p.dir.join("cases.toml"),
+        include_str!("../../fixtures/workloads/stream.toml"),
+    )?;
+    Ok((dir, p))
+}
+
+#[test]
+fn hosted_linker_recovers_main_imports_and_global_storage() -> Result<()> {
+    let (_dir, p) = stream_project(&["-O2", "-fPIE", "-pie"])?;
+    let report = omskap_core::link::report(&p)?;
+    assert!(report.contains("__libc_start_main  entry"));
+    assert!(report.contains("open  adapter"));
+    let source = omskap_core::ssa::host::source(&p)?;
+    assert!(source.contains("DIRECT_CFG") && source.contains("unsigned char image"));
+    assert!(!source.contains("switch(pc)"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Linux user namespaces and bubblewrap"]
+fn hosted_app_recompiles_stripped_stream_across_abi_variants() -> Result<()> {
+    for options in [
+        ["-O0", "-no-pie"],
+        ["-O2", "-fno-plt"],
+        ["-O2", "-fstack-protector-all"],
+        ["-Os", "-pie"],
+    ] {
+        let (_dir, mut p) = stream_project(&options)?;
+        let report = omskap_core::ssa::host::rebuild(&mut p, |_| true)?;
+        assert!(report.contains("10 isolated cases passed"));
+        assert!(report.contains("missing file • exit 1"));
+        let artifact = p
+            .dir
+            .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+        let elf = fs::read(&artifact)?;
+        use object::Object;
+        assert!(
+            object::File::parse(&*elf)?
+                .section_by_name(".interp")
+                .is_none()
+        );
+        fs::remove_file(p.dir.join("input.bin"))?;
+        let out = Command::new(artifact)
+            .env("STREAM_PREFIX", "separate")
+            .output()?;
+        assert_eq!(out.stdout, b"separate");
+    }
+    Ok(())
+}

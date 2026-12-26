@@ -1,5 +1,8 @@
 // Portable unsigned bit-vector runtime for emitted SSA. Guest addresses
 // cannot become host pointers except through the two checked translations.
+#ifndef HOSTED
+#define HOSTED 0
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,9 +15,16 @@ typedef uint64_t U;
 #define STOP 0x60000000ULL
 static unsigned char stack_bytes[65536];
 static uint32_t words[64];
+#if HOSTED
+static unsigned char *host_region(U,U);
+#endif
 static unsigned char *region(U a, U n) {
-    if (!PROCESS && a-DATA <= sizeof words-n) return (unsigned char*)words+(a-DATA);
-    if (a-STACK <= sizeof stack_bytes-n) return stack_bytes+(a-STACK);
+#if HOSTED
+    unsigned char *p=host_region(a,n);
+    if(p)return p;
+#endif
+    if (!HOSTED && !PROCESS && n<=sizeof words && a-DATA <= sizeof words-n) return (unsigned char*)words+(a-DATA);
+    if (n<=sizeof stack_bytes && a-STACK <= sizeof stack_bytes-n) return stack_bytes+(a-STACK);
     fprintf(stderr,"unmapped guest address 0x%" PRIx64 "\n",a);
     exit(3);
 }
@@ -82,7 +92,9 @@ static U divide(U hi,U lo,U rhs,unsigned w,int is_signed,int remainder) {
 }
 static U recovered(const U args[6]);
 
-#if PROCESS
+#if HOSTED
+// main supplied by the SysV adapter
+#elif PROCESS
 int main(void) {
     const U args[6]={0};
     copies_left=50000;

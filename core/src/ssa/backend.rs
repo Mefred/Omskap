@@ -73,10 +73,10 @@ fn expression(op: Op) -> String {
         } => format!("store(v{address},v{value},{bytes})"),
     }
 }
-pub(super) fn values(text: &mut String, b: &Block) -> Result<()> {
+pub(super) fn values(text: &mut String, b: &Block, hosted: bool) -> Result<()> {
     for (id, v) in b.values.iter().enumerate() {
         ensure!(
-            !matches!(v.op, Op::Param(22 | 23)),
+            !matches!(v.op, Op::Param(23)) && (hosted || !matches!(v.op, Op::Param(22))),
             "Thread segment base required at {:x}",
             v.ip
         );
@@ -90,7 +90,7 @@ pub(super) fn values(text: &mut String, b: &Block) -> Result<()> {
 }
 fn emit(text: &mut String, b: &Block) -> Result<()> {
     writeln!(text, "case {}ULL: {{", b.address)?;
-    values(text, b)?;
+    values(text, b, false)?;
     match b.exit {
         Exit::System { number, argument } => writeln!(
             text,
@@ -249,7 +249,7 @@ fn unit(p: &Project, root: u64, process: bool, direct: bool) -> Result<String> {
     if let Some(target) = required.difference(&labels).next() {
         bail!("Unresolved successor {target:x}")
     }
-    if direct && direct::emit(&mut text, &graphs, root)? {
+    if direct && direct::emit(&mut text, &graphs, root, None)? {
         return Ok(text);
     }
     writeln!(
@@ -400,7 +400,7 @@ fn verify(cwd: &std::path::Path, reference: &probe::Trace, cases: &[Case]) -> Re
     Ok(())
 }
 
-fn compile(p: &Project, cwd: &std::path::Path, code: String) -> Result<String> {
+pub(super) fn compile(p: &Project, cwd: &std::path::Path, code: String) -> Result<String> {
     fs::write(cwd.join("unit.c"), code)?;
     let (tune, profile) = native::tuning(&p.config.cpu)?;
     let level = if p.config.optimize { "-O3" } else { "-O0" };

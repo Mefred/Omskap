@@ -12,6 +12,7 @@ pub mod ai;
 pub mod application;
 pub mod cfg;
 pub mod leaf;
+pub mod link;
 pub mod native;
 pub mod probe;
 mod process;

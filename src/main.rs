@@ -190,11 +190,22 @@ impl Desk {
                                 p.save()?;
                                 msg = "Saved".into()
                             }
-                            "BOLT" => {
-                                let report = match omskap_core::application::optimize(p, |line| {
+                            "Links" => {
+                                let report = omskap_core::link::report(p)?;
+                                msg = report.lines().next().unwrap_or_default().to_owned();
+                                let _ = tx.send(Event::Detail(addr, report));
+                            }
+                            "Hosted" | "BOLT" => {
+                                let mut progress = |line| {
                                     let _ = tx.send(Event::Progress(line));
                                     control.load(Relaxed) != 2
-                                }) {
+                                };
+                                let result = if action == "Hosted" {
+                                    omskap_core::ssa::host::rebuild(p, &mut progress)
+                                } else {
+                                    omskap_core::application::optimize(p, &mut progress)
+                                };
+                                let report = match result {
                                     Ok(report) => report,
                                     Err(e) if e.is::<native::Rejected>() => e.to_string(),
                                     Err(e) => return Err(e),
@@ -477,6 +488,7 @@ impl Render for Desk {
             "Target",
             "Discover",
             "Coverage",
+            "Links",
             "Pause",
             "Resume",
             "Cancel",
@@ -668,7 +680,9 @@ impl Render for Desk {
                 .child(button("Trace", cx))
                 .when(c.format == "Elf", |r| r.child(button("SSA export", cx)))
                 .when(entry && c.format == "Elf", |r| {
-                    r.child(button("SSA program", cx)).child(button("BOLT", cx))
+                    r.child(button("SSA program", cx))
+                        .child(button("Hosted", cx))
+                        .child(button("BOLT", cx))
                 })
                 .child(caption(format!("BLOCKS   {}", blocks.len())))
                 .child(block_link("All".into(), None, cx));
@@ -741,7 +755,7 @@ impl Render for Desk {
                         .flex_1()
                         .min_h_0()
                         .child(pane("ASSEMBLY", asm))
-                        .child(if let Some((_,text))=detail{pane("SSA   /   TRACE   /   COVERAGE", text.to_string())}else{pane("MACHINE IR   /   CFG", ir)}),
+                        .child(if let Some((_,text))=detail{pane("ANALYSIS   /   RESULTS", text.to_string())}else{pane("MACHINE IR   /   CFG", ir)}),
                 )
                 .child(
                     row()

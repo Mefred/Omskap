@@ -1,0 +1,12 @@
+[[case]]
+name = "environment and argument order"
+env = { STREAM_PREFIX = "start: " }
+args = ["foo", "-", "second"]
+files = {foo = "named file\n"}
+stdin = "stdin\n"
+status = 0
+
+[[case]]
+name = "directory read error"
+args = ["."]
+status = 1
