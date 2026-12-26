@@ -105,6 +105,7 @@ pub struct Block {
     pub values: Vec<Value>,
     pub outputs: BTreeMap<Slot, Id>,
     pub exit: Exit,
+    pub jump_site: Option<(u64, Vec<u64>)>,
 }
 #[derive(Debug, Serialize)]
 pub struct Graph {
@@ -116,7 +117,12 @@ impl Graph {
     pub fn lift(f: &Function) -> Result<Self> {
         let mut blocks = BTreeMap::new();
         for block in f.blocks() {
-            for b in x86::lower(&block.instructions)? {
+            for mut b in x86::lower(&block.instructions)? {
+                if matches!(b.exit, Exit::Indirect(_))
+                    && let Some(last) = block.instructions.last()
+                {
+                    b.jump_site = Some((last.ip, last.successors.clone()));
+                }
                 ensure!(blocks.insert(b.address, b).is_none(), "Duplicate block");
             }
         }
@@ -198,7 +204,7 @@ impl Graph {
                     otherwise,
                 } => format!("Branch %{condition}, bb_{taken:x}, bb_{otherwise:x}"),
                 Exit::Call { target, resume } => format!("Call %{target}, resume bb_{resume:x}"),
-                Exit::Indirect(id) => format!("Indirect %{id}"),
+                Exit::Indirect(id) => format!("Indirect %{id} candidates {:x?}", b.jump_site),
                 Exit::Return(id) => format!("Return %{id}"),
             };
             writeln!(s, "  {exit}\n").unwrap();

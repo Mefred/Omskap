@@ -99,29 +99,45 @@ fn execute(p: &Project, entry: u64, cases: &[Case], trace: bool, process: bool) 
 
 pub fn trace(p: &Project, entry: u64, case: &Case) -> Result<String> {
     let result = run(p, entry, std::slice::from_ref(case), true)?;
+    save_trace(p, entry, case, &result)
+}
+fn save_trace(p: &Project, entry: u64, case: &Case, result: &Trace) -> Result<String> {
     let mut visits = BTreeMap::new();
     for ip in &result.path {
         *visits.entry(*ip).or_insert(0usize) += 1;
     }
     let mut edges = BTreeSet::new();
-    let mut calls = BTreeSet::new();
-    for f in p.data.functions.values() {
-        for i in &f.code {
-            if visits.contains_key(&i.ip)
-                && matches!(
-                    Decoder::with_ip(64, &i.bytes, i.ip, 0)
-                        .decode()
-                        .flow_control(),
-                    Flow::Call | Flow::IndirectCall
-                )
-            {
-                calls.insert(i.ip);
-            }
+    let mut jumps = BTreeSet::new();
+    let bytes = p.input()?;
+    let file = object::File::parse(&*bytes)?;
+    let mut sites = BTreeMap::new();
+    for section in file
+        .sections()
+        .filter(|s| s.kind() == object::SectionKind::Text)
+    {
+        let data = section.data()?;
+        let base = section.address();
+        for &ip in visits
+            .keys()
+            .filter(|&&ip| ip >= base && ip - base < data.len() as u64)
+        {
+            sites.insert(
+                ip,
+                Decoder::with_ip(64, &data[(ip - base) as usize..], ip, 0)
+                    .decode()
+                    .flow_control(),
+            );
         }
     }
     for pair in result.path.windows(2) {
-        if calls.contains(&pair[0]) {
-            edges.insert((pair[0], pair[1]));
+        match sites.get(&pair[0]) {
+            Some(Flow::Call | Flow::IndirectCall) => {
+                edges.insert((pair[0], pair[1]));
+            }
+            Some(Flow::IndirectBranch) => {
+                jumps.insert((pair[0], pair[1]));
+            }
+            _ => (),
         }
     }
     let output = &result.results[0];
@@ -134,6 +150,9 @@ pub fn trace(p: &Project, entry: u64, case: &Case) -> Result<String> {
     for (site, target) in &edges {
         report += &format!("call {site:x} → {target:x}\n");
     }
+    for (site, target) in &jumps {
+        report += &format!("jump {site:x} → {target:x}\n");
+    }
     for (j, (from, to)) in case.words.iter().zip(&output.words).enumerate() {
         if from != to {
             report += &format!("word[{j}] {from} → {to}\n");
@@ -145,6 +164,7 @@ pub fn trace(p: &Project, entry: u64, case: &Case) -> Result<String> {
     let mut db = Connection::open(p.dir.join("analysis.sqlite3"))?;
     let tx = db.transaction()?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS traces(id INTEGER PRIMARY KEY,entry INTEGER,probe BLOB,observation BLOB);
+    CREATE TABLE IF NOT EXISTS observed_jumps(site INTEGER,target INTEGER,PRIMARY KEY(site,target)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS observed_calls(site INTEGER,target INTEGER,PRIMARY KEY(site,target)) WITHOUT ROWID;")?;
     tx.execute(
         "INSERT INTO traces(entry,probe,observation) VALUES(?,?,?)",
@@ -160,15 +180,27 @@ pub fn trace(p: &Project, entry: u64, case: &Case) -> Result<String> {
             params![site as i64, target as i64],
         )?;
     }
+    for (site, target) in jumps {
+        tx.execute(
+            "INSERT OR IGNORE INTO observed_jumps VALUES(?,?)",
+            params![site as i64, target as i64],
+        )?;
+    }
     tx.commit()?;
     Ok(report)
 }
 
 pub(crate) fn observed(p: &Project) -> Result<BTreeMap<u64, BTreeSet<u64>>> {
+    observed_edges(p, "observed_calls")
+}
+pub(crate) fn observed_jumps(p: &Project) -> Result<BTreeMap<u64, BTreeSet<u64>>> {
+    observed_edges(p, "observed_jumps")
+}
+fn observed_edges(p: &Project, table: &str) -> Result<BTreeMap<u64, BTreeSet<u64>>> {
     let db = Connection::open(p.dir.join("analysis.sqlite3"))?;
     let mut result = BTreeMap::<u64, BTreeSet<u64>>::new();
-    if db.table_exists(None, "observed_calls")? {
-        let mut stmt = db.prepare("SELECT site,target FROM observed_calls")?;
+    if db.table_exists(None, table)? {
+        let mut stmt = db.prepare(&format!("SELECT site,target FROM {table}"))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             result
@@ -178,4 +210,92 @@ pub(crate) fn observed(p: &Project) -> Result<BTreeMap<u64, BTreeSet<u64>>> {
         }
     }
     Ok(result)
+}
+
+/// The seed defines the calling convention. Keep buffer pointers and length
+/// arguments fixed. Saturation concerns only the observed edge set.
+pub fn explore(
+    p: &mut Project,
+    entry: u64,
+    seed: &Case,
+    mut progress: impl FnMut(String) -> bool,
+) -> Result<String> {
+    let patience = p.config.saturation;
+    ensure!((1..=64).contains(&patience), "Expected saturation in 1..64");
+    let mut edges = BTreeSet::new();
+    let mut quiet = 0;
+    let mut attempts = 0;
+    let mut rejected = 0;
+    let mut why = "budget";
+    let mut first_error = None;
+    let before = p.data.functions.len();
+    let mut state = 0x913fe257u32;
+    for round in 0..128 {
+        if !progress(format!(
+            "Probe {} • {} edges • quiet {quiet}/{patience}",
+            round + 1,
+            edges.len()
+        )) {
+            why = "canceled";
+            break;
+        }
+        let mut case = seed.clone();
+        if round != 0 {
+            if case.args.contains(&DATA) {
+                for word in &mut case.words {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    *word = match round {
+                        1 => 0,
+                        2 => u32::MAX,
+                        _ => state,
+                    };
+                }
+            } else {
+                case.args[0] = match round {
+                    1 => 0,
+                    2 => 1,
+                    3 => u64::MAX,
+                    4 => 1 << 63,
+                    _ => round - 3,
+                };
+                if round > 18 {
+                    case.args[1] = round / 2;
+                }
+            }
+        }
+        attempts += 1;
+        let result = match run(p, entry, std::slice::from_ref(&case), true) {
+            Ok(trace) => trace,
+            Err(e) => {
+                first_error.get_or_insert(e);
+                rejected += 1;
+                if rejected >= 4 {
+                    why = "probe errors";
+                    break;
+                }
+                continue;
+            }
+        };
+        let old = edges.len();
+        edges.extend(result.path.windows(2).map(|v| (v[0], v[1])));
+        if old != edges.len() || round == 0 {
+            save_trace(p, entry, &case, &result)?;
+            p.discover(|_, _| true)?;
+            quiet = 0;
+        } else {
+            quiet += 1;
+            if quiet >= patience {
+                why = "saturation";
+                break;
+            }
+        }
+    }
+    let error = first_error
+        .map(|e| format!("\nFirst probe error: {e:#}"))
+        .unwrap_or_default();
+    Ok(format!(
+        "Hybrid • {why} • {attempts} probes • {rejected} failed\n{} observed edges • {} new functions{error}",
+        edges.len(),
+        p.data.functions.len().saturating_sub(before)
+    ))
 }

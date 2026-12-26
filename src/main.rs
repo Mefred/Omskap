@@ -101,7 +101,7 @@ impl Desk {
                             }
                             _ => previous.context("Create or open a project first")?,
                         };
-                        if matches!(action, "Trace" | "SSA export") {
+                        if matches!(action, "Explore" | "Trace" | "SSA export") {
                             let input = dialog(&[
                                 "--entry",
                                 "--text=Up to 6 integers, @ for a buffer. Add : then up to 64 words.",
@@ -109,6 +109,23 @@ impl Desk {
                                 "1 2 3",
                             ])?;
                             let case = omskap_core::probe::Case::parse(&input)?;
+                            if action == "Explore" {
+                                let report = omskap_core::probe::explore(
+                                    Arc::make_mut(&mut project),
+                                    addr,
+                                    &case,
+                                    |line| {
+                                        while control.load(Relaxed) == 1 {
+                                            thread::sleep(Duration::from_millis(80));
+                                        }
+                                        let _ = tx.send(Event::Progress(line));
+                                        control.load(Relaxed) != 2
+                                    },
+                                )?;
+                                let msg = report.lines().next().unwrap_or_default().to_string();
+                                let _ = tx.send(Event::Detail(addr, report));
+                                return Ok((project, msg));
+                            }
                             if action == "SSA export" {
                                 let _ = tx.send(Event::Progress(
                                     "Compiling SSA and comparing with Unicorn".into(),
@@ -312,7 +329,7 @@ impl Desk {
                     if let Ok((p, _)) = &result
                         && matches!(
                             action,
-                            "Open" | "Restore" | "New project" | "Discover" | "Target"
+                            "Open" | "Restore" | "New project" | "Discover" | "Explore" | "Target"
                         )
                     {
                         let mut candidates: BTreeMap<u64, &'static str> = p
@@ -677,7 +694,9 @@ impl Render for Desk {
                     cx,
                 ))
                 .flex_wrap()
-                .child(button("Trace", cx))
+                .when(c.format == "Elf", |r| {
+                    r.child(button("Trace", cx)).child(button("Explore", cx))
+                })
                 .when(c.format == "Elf", |r| r.child(button("SSA export", cx)))
                 .when(entry && c.format == "Elf", |r| {
                     r.child(button("SSA program", cx))

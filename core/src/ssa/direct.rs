@@ -32,7 +32,14 @@ pub(super) fn emit(
                     }
                     targets.insert(b.address, t);
                 }
-                Exit::Indirect(_) => return Ok(false),
+                Exit::Indirect(_)
+                    if !b.jump_site.as_ref().is_some_and(|(_, targets)| {
+                        !targets.is_empty()
+                            && targets.iter().all(|t| g.blocks.contains_key(t) || bound(t))
+                    }) =>
+                {
+                    return Ok(false);
+                }
                 Exit::Jump(t) if !g.blocks.contains_key(&t) && !bound(&t) => {
                     return Ok(false);
                 }
@@ -94,7 +101,13 @@ pub(super) fn emit(
                     text,
                     "if(v{number}!=60 && v{number}!=231) abort(); s[1]=v{argument}&255; return STOP;"
                 )?,
-                Exit::Indirect(_) => unreachable!(),
+                Exit::Indirect(id) => {
+                    writeln!(text, "switch(v{id}){{")?;
+                    for &t in &b.jump_site.as_ref().context("Missing indirect targets")?.1 {
+                        writeln!(text, "case {t}ULL: {}", transfer(g, t))?;
+                    }
+                    text.push_str("default: abort();}\n");
+                }
             }
             text.push_str("}\n");
         }

@@ -119,6 +119,12 @@ fn lift(
         .get(&ip)
         .with_context(|| format!("Undiscovered function {ip:x}. Scan the project"))?
         .clone();
+    let destinations = f
+        .code
+        .iter()
+        .filter(|i| i.op == "Jmp_rm64" && !i.successors.is_empty())
+        .map(|i| (i.ip, i.successors.clone()))
+        .collect::<BTreeMap<_, _>>();
     f.code.clear();
     let mut pending = vec![ip];
     let mut visited = BTreeSet::new();
@@ -147,6 +153,7 @@ fn lift(
             Flow::ConditionalBranch => vec![i.near_branch_target(), next],
             Flow::Return => vec![],
             Flow::IndirectBranch if links.target(&i).is_some() => vec![],
+            Flow::IndirectBranch if destinations.contains_key(&pc) => destinations[&pc].clone(),
             _ => bail!("Unsupported {flow:?} at {pc:x}"),
         };
         if matches!(

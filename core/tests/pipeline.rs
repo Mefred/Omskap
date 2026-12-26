@@ -1131,3 +1131,54 @@ fn hosted_app_recompiles_stripped_stream_across_abi_variants() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn relative_jump_table_recovers_cases_and_guarded_transfer() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "jumps.S");
+    p.discover(|_, _| true)?;
+    let p = Project::open(p.dir)?;
+    let f = &p.data.functions[&p.config.entry];
+    let jump = f.code.iter().find(|i| i.op == "Jmp_rm64").unwrap();
+    assert_eq!(jump.successors.len(), 3);
+    let code = omskap_core::ssa::backend::source(&p, p.config.entry)?;
+    assert!(code.contains("switch(v"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires requirements-trace.txt"]
+fn explore_recovers_call_targets_and_stops_at_saturation() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "dispatch.S");
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    p.config.saturation = 4;
+    let report = omskap_core::probe::explore(&mut p, entry, &Default::default(), |_| true)?;
+    assert!(report.contains("saturation"), "{report}");
+    let p = Project::open(p.dir)?;
+    assert_eq!(p.data.functions[&entry].calls.len(), 2);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires requirements-trace.txt"]
+fn dynamic_and_static_jump_targets_execute_after_reopening() -> Result<()> {
+    use omskap_core::{probe, ssa};
+    for (name, expected) in [("jump_runtime.S", "7"), ("jumps.S", "13")] {
+        let (_dir, mut p) = build_fixture(false, name);
+        p.discover(|_, _| true)?;
+        let entry = p.config.entry;
+        if name == "jump_runtime.S" {
+            p.config.saturation = 3;
+            probe::explore(&mut p, entry, &Default::default(), |_| true)?;
+        }
+        let mut p = Project::open(p.dir)?;
+        let report = ssa::backend::export(&mut p, entry, &Default::default())?;
+        assert!(report.contains("direct CFG"));
+        let path = p
+            .dir
+            .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+        let out = Command::new(path).arg("0").output()?;
+        assert_eq!(String::from_utf8(out.stdout)?.trim(), expected);
+    }
+    Ok(())
+}

@@ -24,6 +24,8 @@ mod unwind;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Config {
+    #[serde(default = "default_saturation")]
+    pub saturation: u64,
     pub original: PathBuf,
     pub sha256: String,
     pub format: String,
@@ -134,6 +136,7 @@ impl Project {
         ensure!(file.entry() != 0, "Missing executable entry");
         let pe = file.format() == object::BinaryFormat::Pe;
         let config = Config {
+            saturation: default_saturation(),
             original: input.canonicalize()?,
             sha256: hash(&bytes),
             format: format!("{:?}", file.format()),
@@ -210,7 +213,12 @@ impl Project {
             .filter(|&ip| at(ip).is_some())
             .collect();
         let tables = ssa::tables::tables(&file)?;
+        let links = link::Links::parse(&file)?;
+        for (&ip, name) in &links.stubs {
+            names.entry(ip).or_insert_with(|| format!("{name}@plt"));
+        }
         let observed = probe::observed(self)?;
+        let jumps = probe::observed_jumps(self)?;
         queue.extend(observed.values().flatten().map(|&a| (a, "emulated call")));
         let mut dirty = BTreeSet::new();
         let mut seen = BTreeSet::new();
@@ -235,6 +243,9 @@ impl Project {
                     .is_some_and(|limit| limit < self.config.max_instructions)
                     || f.code.iter().any(|i| {
                         (i.ip != address && boundaries.contains(&i.ip))
+                            || jumps
+                                .get(&i.ip)
+                                .is_some_and(|set| set.iter().any(|t| !i.successors.contains(t)))
                             || (i.op == "Hlt" && !i.successors.is_empty())
                     })
             });
@@ -262,72 +273,116 @@ impl Project {
                 };
                 let mut todo = VecDeque::from([address]);
                 let mut visited = BTreeSet::new();
-                while let Some(ip) = todo.pop_front() {
-                    if !visited.insert(ip) {
-                        continue;
+                let mut jump_rounds = 0;
+                loop {
+                    while let Some(ip) = todo.pop_front() {
+                        if !visited.insert(ip) {
+                            continue;
+                        }
+                        if f.code.len() >= self.config.max_instructions {
+                            f.truncated_at = Some(self.config.max_instructions);
+                            f.incomplete = true;
+                            break;
+                        }
+                        let Some(raw) = at(ip) else {
+                            f.incomplete = true;
+                            continue;
+                        };
+                        let i = Decoder::with_ip(64, raw, ip, 0).decode();
+                        if i.is_invalid() {
+                            f.incomplete = true;
+                            continue;
+                        }
+                        let next = i.next_ip();
+                        let dest = i.near_branch_target();
+                        let successors = match i.flow_control() {
+                            Flow::Next if i.mnemonic() == iced_x86::Mnemonic::Hlt => {
+                                f.incomplete = true;
+                                vec![]
+                            }
+                            Flow::Next => vec![next],
+                            Flow::Call if i.is_call_near() => {
+                                f.calls.insert(dest);
+                                vec![next]
+                            }
+                            Flow::ConditionalBranch => vec![dest, next],
+                            Flow::UnconditionalBranch if i.is_jmp_short_or_near() => vec![dest],
+                            Flow::Return => vec![],
+                            Flow::IndirectBranch => {
+                                f.incomplete = true;
+                                jumps
+                                    .get(&ip)
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|&&target| at(target).is_some())
+                                    .copied()
+                                    .collect()
+                            }
+                            Flow::IndirectCall => {
+                                f.incomplete = true;
+                                vec![next]
+                            }
+                            _ => {
+                                f.incomplete = true;
+                                vec![]
+                            }
+                        };
+                        for &target in &successors {
+                            if target == address || !boundaries.contains(&target) {
+                                todo.push_back(target);
+                            } else if i.flow_control() == Flow::IndirectBranch
+                                || target == dest
+                                    && matches!(
+                                        i.flow_control(),
+                                        Flow::ConditionalBranch | Flow::UnconditionalBranch
+                                    )
+                            {
+                                f.tail_targets.insert(target);
+                                f.calls.insert(target);
+                            } else {
+                                // Fallthrough into a new entry may indicate an
+                                // unrecognized no-return call. Don't guess an edge.
+                                f.incomplete = true;
+                            }
+                        }
+                        f.code.push(Instruction {
+                            ip,
+                            bytes: raw[..i.len()].to_vec(),
+                            asm: i.to_string(),
+                            op: format!("{:?}", i.code()),
+                            successors,
+                        });
                     }
-                    if f.code.len() >= self.config.max_instructions {
-                        f.truncated_at = Some(self.config.max_instructions);
-                        f.incomplete = true;
+                    if f.truncated_at.is_some()
+                        || jump_rounds >= 16
+                        || !f.code.iter().any(|i| i.op == "Jmp_rm64")
+                    {
                         break;
                     }
-                    let Some(raw) = at(ip) else {
-                        f.incomplete = true;
-                        continue;
+                    let Ok(graph) = ssa::Graph::lift(&f) else {
+                        break;
                     };
-                    let i = Decoder::with_ip(64, raw, ip, 0).decode();
-                    if i.is_invalid() {
-                        f.incomplete = true;
-                        continue;
-                    }
-                    let next = i.next_ip();
-                    let dest = i.near_branch_target();
-                    let successors = match i.flow_control() {
-                        Flow::Next if i.mnemonic() == iced_x86::Mnemonic::Hlt => {
-                            f.incomplete = true;
-                            vec![]
-                        }
-                        Flow::Next => vec![next],
-                        Flow::Call if i.is_call_near() => {
-                            f.calls.insert(dest);
-                            vec![next]
-                        }
-                        Flow::ConditionalBranch => vec![dest, next],
-                        Flow::UnconditionalBranch if i.is_jmp_short_or_near() => vec![dest],
-                        Flow::Return => vec![],
-                        Flow::IndirectCall => {
-                            f.incomplete = true;
-                            vec![next]
-                        }
-                        _ => {
-                            f.incomplete = true;
-                            vec![]
-                        }
-                    };
-                    for &target in &successors {
-                        if target == address || !boundaries.contains(&target) {
-                            todo.push_back(target);
-                        } else if target == dest
-                            && matches!(
-                                i.flow_control(),
-                                Flow::ConditionalBranch | Flow::UnconditionalBranch
-                            )
-                        {
-                            f.tail_targets.insert(target);
-                            f.calls.insert(target);
-                        } else {
-                            // Fallthrough into a new entry may indicate an
-                            // unrecognized no-return call. Don't guess an edge.
-                            f.incomplete = true;
+                    let targets = graph.jumps(&f, &tables);
+                    for ins in &mut f.code {
+                        if let Some(set) = targets.get(&ins.ip) {
+                            for &t in set {
+                                if at(t).is_none() || ins.successors.contains(&t) {
+                                    continue;
+                                }
+                                ins.successors.push(t);
+                                if t != address && boundaries.contains(&t) {
+                                    f.calls.insert(t);
+                                    f.tail_targets.insert(t);
+                                } else if !visited.contains(&t) {
+                                    todo.push_back(t);
+                                }
+                            }
                         }
                     }
-                    f.code.push(Instruction {
-                        ip,
-                        bytes: raw[..i.len()].to_vec(),
-                        asm: i.to_string(),
-                        op: format!("{:?}", i.code()),
-                        successors,
-                    });
+                    if todo.is_empty() {
+                        break;
+                    }
+                    jump_rounds += 1;
                 }
                 self.data.functions.insert(address, f);
                 dirty.insert(address);
@@ -335,6 +390,13 @@ impl Project {
                     self.checkpoint(Some(&dirty))?;
                     dirty.clear();
                 }
+            }
+            if address == file.entry()
+                && let Ok(main) = links.main(self)
+                && at(main).is_some()
+            {
+                names.entry(main).or_insert_with(|| "main".into());
+                queue.push_front((main, "libc startup"));
             }
             let f = self.data.functions.get_mut(&address).unwrap();
             if f.incomplete
@@ -400,4 +462,8 @@ impl Project {
         }
         self.checkpoint(Some(&dirty))
     }
+}
+
+fn default_saturation() -> u64 {
+    12
 }
