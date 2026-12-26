@@ -7,6 +7,47 @@
 #define TLS 0x40000000ULL
 static unsigned char args_area[1048576], tls_area[4096];
 static U cursor, saved_env;
+// A virtual slot per live allocation keeps host pointers private and
+// makes checked translation constant-time. Leave a gap after each block.
+#define HEAP_BASE (1ULL<<44)
+#define SLOT (1ULL<<25)
+#define SLOTS 65536
+static struct allocation {unsigned char *ptr; U len;} heap[SLOTS];
+static U live, next_slot;
+static unsigned char *heap_region(U a,U n){
+    U id=(a-HEAP_BASE)/SLOT, off=(a-HEAP_BASE)%SLOT;
+    if(id>=SLOTS || !heap[id].ptr || n>heap[id].len || off>heap[id].len-n)return NULL;
+    return heap[id].ptr+off;
+}
+static U resize_block(U old,U count,U width,int zero){
+    U id;
+    if(old){
+        id=(old-HEAP_BASE)/SLOT;
+        if(id>=SLOTS || old%SLOT || !heap[id].ptr)abort();
+        if(!count || !width){
+            live-=heap[id].len;
+            free(heap[id].ptr);
+            heap[id]=(struct allocation){0};
+            return 0;
+        }
+    }else{
+        id=next_slot;
+        while(heap[id].ptr){
+            id=(id+1)%SLOTS;
+            if(id==next_slot){errno=ENOMEM;return 0;}
+        }
+        next_slot=(id+1)%SLOTS;
+    }
+    if(width && count>16777216/width){errno=ENOMEM;return 0;}
+    U len=count*width;
+    if(live-heap[id].len+len>67108864){errno=ENOMEM;return 0;}
+    unsigned char *ptr=realloc(heap[id].ptr,len?len:1);
+    if(!ptr)return 0;
+    if(zero)memset(ptr,0,len);
+    live=live-heap[id].len+len;
+    heap[id]=(struct allocation){ptr,len};
+    return HEAP_BASE+id*SLOT;
+}
 static unsigned char *range(U a,U n,int writable) {
     if(n>16777216)abort();
     if(!writable){
@@ -65,6 +106,18 @@ static U invoke(U *s,unsigned service){
     case 17: memset(range(a,c,1),(int)b,c);result=a;break;
     case 18: result=(uint32_t)memcmp(range(a,c,0),range(b,c,0),c);break;
     case 19: result=(uint32_t)strncmp(string_at(a),string_at(b),c);break;
+    case 20: result=resize_block(0,1,a,0);break;
+    case 21: result=resize_block(0,a,b,1);break;
+    case 22: result=resize_block(a,1,b,0);break;
+    case 23: if(a)resize_block(a,0,0,0);break;
+    case 24: {
+        const char *src=string_at(a);
+        U len=strlen(src)+1;
+        result=resize_block(0,1,len,0);
+        if(result)memcpy(range(result,len,1),src,len);
+        break;
+    }
+    case 25: result=resize_block(a,b,c,0);break;
     default: abort();
     }
     store(TLS+128,(unsigned)errno,4);

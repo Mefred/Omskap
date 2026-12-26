@@ -31,6 +31,12 @@ pub(crate) fn adapter(name: &str) -> Option<u8> {
         "memset" => 17,
         "memcmp" => 18,
         "strncmp" => 19,
+        "malloc" => 20,
+        "calloc" => 21,
+        "realloc" => 22,
+        "free" => 23,
+        "strdup" => 24,
+        "reallocarray" => 25,
         _ => return None,
     })
 }
@@ -99,7 +105,7 @@ fn memory(text: &mut String, file: &object::File<'_>, links: &Links) -> Result<(
     text.push_str(
         "if(n<=sizeof args_area && a-ARGS<=sizeof args_area-n)return args_area+(a-ARGS);
         if(n<=sizeof tls_area && a-TLS<=sizeof tls_area-n)return tls_area+(a-TLS);
-        return NULL;}\n",
+        return heap_region(a,n);}\n",
     );
     Ok(())
 }

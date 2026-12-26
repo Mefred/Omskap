@@ -1319,3 +1319,36 @@ fn indexed_read_skips_unrelated_bodies_and_checks_identity() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Linux user namespaces and bubblewrap"]
+fn hosted_app_heap_growth_and_zero_initialization() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("reverse");
+    assert!(
+        Command::new("gcc")
+            .args([
+                "-s",
+                "-O2",
+                "-fno-builtin",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/reverse.c"),
+                "-o"
+            ])
+            .arg(&input)
+            .status()?
+            .success()
+    );
+    let mut p = Project::create(dir.path().join("project"), &input)?;
+    p.discover(|_, _| true)?;
+    let mut cases = String::new();
+    for n in [1, 7, 8, 9, 16, 127, 4096, 16385] {
+        cases += &format!(
+            "[[case]]\nname='growth-{n}'\nargs=['prefix']\nstdin='{}!!!'\nstatus=3\n",
+            "abc".repeat(n)
+        );
+    }
+    fs::write(p.dir.join("cases.toml"), cases)?;
+    let report = omskap_core::ssa::host::rebuild(&mut p, |_| true)?;
+    assert!(report.contains("16 isolated cases passed"), "{report}");
+    Ok(())
+}
