@@ -22,6 +22,10 @@ pub mod ssa;
 mod storage;
 mod unwind;
 
+// Increment when indirect discovery evidence must be recomputed. Old
+// snapshots lack this field and are refreshed on their next scan.
+const INDIRECT_VERSION: u32 = 1;
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Config {
     #[serde(default = "default_saturation")]
@@ -67,6 +71,10 @@ pub struct Function {
     pub inferred_calls: BTreeMap<u64, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub candidate_calls: BTreeMap<u64, BTreeSet<u64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub observed_calls: BTreeMap<u64, BTreeSet<u64>>,
+    #[serde(default)]
+    pub indirect_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated_at: Option<usize>,
     pub code: Vec<Instruction>,
@@ -247,7 +255,9 @@ impl Project {
                 f.truncated_at
                     .is_some_and(|limit| limit < self.config.max_instructions)
                     || f.code.iter().any(|i| {
-                        (i.ip != address && boundaries.contains(&i.ip))
+                        (f.indirect_version < INDIRECT_VERSION
+                            && matches!(i.op.as_str(), "Call_rm64" | "Jmp_rm64"))
+                            || (i.ip != address && boundaries.contains(&i.ip))
                             || jumps
                                 .get(&i.ip)
                                 .is_some_and(|set| set.iter().any(|t| !i.successors.contains(t)))
@@ -273,6 +283,8 @@ impl Project {
                     tail_targets: BTreeSet::new(),
                     inferred_calls: BTreeMap::new(),
                     candidate_calls: BTreeMap::new(),
+                    observed_calls: BTreeMap::new(),
+                    indirect_version: 0,
                     truncated_at: None,
                     incomplete: false,
                 };
@@ -391,10 +403,6 @@ impl Project {
                 }
                 self.data.functions.insert(address, f);
                 dirty.insert(address);
-                if dirty.len() >= 128 {
-                    self.checkpoint(Some(&dirty))?;
-                    dirty.clear();
-                }
             }
             if address == file.entry()
                 && let Ok(main) = links.main(self)
@@ -405,7 +413,7 @@ impl Project {
             }
             let f = self.data.functions.get_mut(&address).unwrap();
             if f.incomplete
-                && f.candidate_calls.is_empty()
+                && f.indirect_version < INDIRECT_VERSION
                 && f.code.iter().any(|i| i.op == "Call_rm64")
                 && let Ok(graph) = ssa::Graph::lift(f)
             {
@@ -429,6 +437,9 @@ impl Project {
                     }
                 }
             }
+            if f.indirect_version < INDIRECT_VERSION && dirty.contains(&address) {
+                f.indirect_version = INDIRECT_VERSION;
+            }
             let mut dynamic = BTreeSet::new();
             if !observed.is_empty() {
                 for i in &f.code {
@@ -436,6 +447,11 @@ impl Project {
                         for &target in targets {
                             if at(target).is_some() {
                                 dynamic.insert(target);
+                                if i.op == "Call_rm64"
+                                    && f.observed_calls.entry(i.ip).or_default().insert(target)
+                                {
+                                    dirty.insert(address);
+                                }
                                 if f.calls.insert(target) {
                                     dirty.insert(address);
                                 }
@@ -464,6 +480,10 @@ impl Project {
                     },
                 )
             }));
+            if dirty.len() >= 128 {
+                self.checkpoint(Some(&dirty))?;
+                dirty.clear();
+            }
         }
         self.checkpoint(Some(&dirty))
     }

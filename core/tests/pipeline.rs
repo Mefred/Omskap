@@ -661,7 +661,17 @@ fn observed_indirect_edges_extend_the_persistent_graph() -> Result<()> {
     assert_eq!(p.data.functions[&entry].calls.len(), 2);
     assert_eq!(p.data.functions.len(), 3);
     let mut p = p;
-    omskap_core::ssa::backend::export(&mut p, entry, &Case::default())?;
+    let stats = Project::coverage(&p.dir)?;
+    assert_eq!(
+        (
+            stats.indirect_sites,
+            stats.with_candidates,
+            stats.observed_sites
+        ),
+        (1, 1, 1)
+    );
+    let report = omskap_core::ssa::backend::export(&mut p, entry, &Case::default())?;
+    assert!(report.contains("direct CFG + dispatcher"), "{report}");
     Ok(())
 }
 
@@ -1536,5 +1546,29 @@ fn atomic_flags_old_values_and_buffer_match_unicorn() -> Result<()> {
     assert!(graph.listing().contains("atomic.seq_cst.CompareExchange"));
     let report = omskap_core::ssa::backend::export(&mut p, entry, &seed)?;
     assert!(report.contains("direct CFG + dispatcher"), "{report}");
+    Ok(())
+}
+
+#[test]
+fn rescan_refreshes_legacy_indirect_sites_once() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "jumps.S");
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    let f = p.data.functions.get_mut(&entry).unwrap();
+    f.indirect_version = 0;
+    f.code
+        .iter_mut()
+        .find(|i| i.op == "Jmp_rm64")
+        .unwrap()
+        .successors
+        .clear();
+    p.save()?;
+    let mut p = Project::open(p.dir)?;
+    assert_eq!(Project::coverage(&p.dir)?.with_candidates, 0);
+    p.discover(|_, _| true)?;
+    assert_eq!(Project::coverage(&p.dir)?.with_candidates, 1);
+    let db = rusqlite::Connection::open(p.dir.join("analysis.sqlite3"))?;
+    db.execute_batch("CREATE TRIGGER forbid_version_rewrite BEFORE UPDATE ON functions BEGIN SELECT RAISE(ABORT,'unexpected rewrite'); END;")?;
+    p.discover(|_, _| true)?;
     Ok(())
 }

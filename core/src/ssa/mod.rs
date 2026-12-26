@@ -157,9 +157,18 @@ impl Graph {
         for block in f.blocks() {
             for mut b in x86::lower(&block.instructions)? {
                 if matches!(b.exit, Exit::Call { .. })
-                    && let Some(set) = b.values.last().and_then(|v| f.candidate_calls.get(&v.ip))
+                    && let Some(site) = b.values.last().map(|v| v.ip)
                 {
-                    b.call_candidates.extend(set);
+                    b.call_candidates.extend(
+                        f.candidate_calls
+                            .get(&site)
+                            .into_iter()
+                            .flatten()
+                            .chain(f.observed_calls.get(&site).into_iter().flatten())
+                            .copied(),
+                    );
+                    b.call_candidates.sort_unstable();
+                    b.call_candidates.dedup();
                 }
                 if matches!(b.exit, Exit::Indirect(_))
                     && let Some(last) = block.instructions.last()
@@ -285,6 +294,9 @@ pub struct Coverage {
     pub blocks: usize,
     pub removed: usize,
     pub values: usize,
+    pub indirect_sites: usize,
+    pub with_candidates: usize,
+    pub observed_sites: usize,
     pub blockers: BTreeMap<String, (usize, u64)>,
 }
 impl Coverage {
@@ -293,6 +305,21 @@ impl Coverage {
             visited: 1,
             ..Default::default()
         };
+        for i in &f.code {
+            let known = match i.op.as_str() {
+                "Call_rm64" => {
+                    let observed = f.observed_calls.contains_key(&i.ip);
+                    report.observed_sites += usize::from(observed);
+                    observed
+                        || f.inferred_calls.contains_key(&i.ip)
+                        || f.candidate_calls.contains_key(&i.ip)
+                }
+                "Jmp_rm64" => !i.successors.is_empty(),
+                _ => continue,
+            };
+            report.indirect_sites += 1;
+            report.with_candidates += usize::from(known);
+        }
         match Graph::lift(f) {
             Ok(mut graph) => {
                 report.lifted = 1;
@@ -310,6 +337,9 @@ impl Coverage {
         report
     }
     pub(crate) fn merge(&mut self, part: Self) {
+        self.indirect_sites += part.indirect_sites;
+        self.with_candidates += part.with_candidates;
+        self.observed_sites += part.observed_sites;
         self.visited += part.visited;
         self.lifted += part.lifted;
         self.partial += part.partial;
@@ -344,8 +374,16 @@ impl Coverage {
     }
     pub fn listing(&self) -> String {
         let mut out = format!(
-            "Lifted {} / {} functions ({} partial)\n{} blocks • {} / {} values removed\n\nFirst blocker • count • example function\n",
-            self.lifted, self.visited, self.partial, self.blocks, self.removed, self.values
+            "Lifted {} / {} functions ({} partial)\n{} blocks • {} / {} values removed\nIndirect sites with code targets {} / {} • {} observed call sites\n\nFirst blocker • count • example function\n",
+            self.lifted,
+            self.visited,
+            self.partial,
+            self.blocks,
+            self.removed,
+            self.values,
+            self.with_candidates,
+            self.indirect_sites,
+            self.observed_sites
         );
         let mut items = self.blockers.iter().collect::<Vec<_>>();
         items.sort_by_key(|(_, (n, _))| std::cmp::Reverse(*n));
