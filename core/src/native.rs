@@ -67,6 +67,10 @@ pub fn validate(p: &mut Project, address: u64) -> Result<String> {
 }
 
 pub fn export(p: &mut Project, address: u64) -> Result<String> {
+    if let Some(id) = ai::candidate::active(p, address) {
+        let source = ai::candidate::source(p, address, id)?;
+        return compile_with(p, address, Output::Approved(id), |_, _| source);
+    }
     compile(p, address, Output::Adapter)
 }
 
@@ -83,6 +87,8 @@ pub fn rebuild(p: &mut Project) -> Result<String> {
 }
 enum Output {
     Object,
+    Review,
+    Approved(usize),
     Adapter,
     Process,
 }
@@ -91,11 +97,56 @@ fn compile(p: &mut Project, address: u64, output: Output) -> Result<String> {
     compile_with(p, address, output, Program::source)
 }
 
+pub(super) fn review(p: &mut Project, address: u64, source: String) -> Result<String> {
+    compile_with(p, address, Output::Review, |_, _| source)
+}
+
+fn private_command(dir: &Path, command: &str) -> Command {
+    let mut cmd = Command::new("timeout");
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args([
+            "-k",
+            "1",
+            "20",
+            "prlimit",
+            "--cpu=10",
+            "--as=536870912",
+            "--fsize=16777216",
+            "--core=0",
+            "--",
+            "bwrap",
+            "--unshare-all",
+            "--die-with-parent",
+            "--new-session",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--symlink",
+            "usr/lib",
+            "/lib",
+            "--symlink",
+            "usr/lib64",
+            "/lib64",
+            "--symlink",
+            "usr/bin",
+            "/bin",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+            "--bind",
+        ])
+        .arg(dir)
+        .args(["/build", "--chdir", "/build", "--", command]);
+    cmd
+}
+
 fn compile_with(
     p: &mut Project,
     address: u64,
     output: Output,
-    emit: fn(&Program, bool) -> String,
+    emit: impl FnOnce(&Program, bool) -> String,
 ) -> Result<String> {
     ensure!(
         p.config.format == "Elf" && p.config.target == "Linux x86-64",
@@ -118,6 +169,11 @@ fn compile_with(
         },
         program.steps(false),
         program.steps(p.config.optimize)
+    );
+    let isolate = matches!(output, Output::Review | Output::Approved(_));
+    ensure!(
+        !isolate || !program.is_buffer(),
+        "Candidate requires a pure scalar graph"
     );
     let reference = program.reference(&input)?;
     let temp = tempfile::tempdir()?;
@@ -142,14 +198,37 @@ fn compile_with(
         vec![level, tune, "-c", "leaf.c", "-o", "leaf.o"],
         vec!["-O2", "check.c", "reference.s", "leaf.o", "-o", "check"],
     ] {
-        let out = Command::new("cc").args(args).current_dir(dir).output()?;
+        let mut cc = if isolate {
+            private_command(dir, "gcc")
+        } else {
+            Command::new("cc")
+        };
+        let out = cc.args(args).current_dir(dir).output()?;
         ensure!(
             out.status.success(),
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    let out = Command::new(dir.join("check")).output()?;
+    let out = if isolate {
+        private_command(dir, "./check").output()?
+    } else {
+        Command::new(dir.join("check")).output()?
+    };
+    if isolate && !out.status.success() && !out.stdout.starts_with(b"input ") {
+        anyhow::bail!(
+            "Isolated validation failed: {} {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        )
+    }
+    if matches!(output, Output::Review) {
+        let details = String::from_utf8(out.stdout)?;
+        if !out.status.success() {
+            return Err(Rejected(details).into());
+        }
+        return Ok(format!("65536 inputs passed • {details}"));
+    }
     let kind = if startup.is_some() {
         "program"
     } else if program.is_buffer() {
@@ -159,7 +238,11 @@ fn compile_with(
     } else {
         "graph"
     };
-    let stem = format!("{kind}-{address:x}-{profile}{level}");
+    let stem = if let Output::Approved(id) = output {
+        format!("accepted-{id}-{address:x}-{profile}{level}")
+    } else {
+        format!("{kind}-{address:x}-{profile}{level}")
+    };
     let mut artifact = None;
     let report = if out.status.success() {
         let mut process_result = String::new();
@@ -168,7 +251,7 @@ fn compile_with(
             process_result = format!("exit {status} | ");
 
             stem
-        } else if matches!(output, Output::Adapter) {
+        } else if matches!(output, Output::Adapter | Output::Approved(_)) {
             link_runner(dir, program.is_buffer())?;
             stem
         } else {

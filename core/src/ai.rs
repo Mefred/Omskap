@@ -1,4 +1,5 @@
 use super::*;
+pub mod candidate;
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -14,6 +15,8 @@ pub struct Draft {
     pub source: String,
     pub usage: Value,
     pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<candidate::Candidate>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Pricing {
@@ -210,6 +213,28 @@ fn reconstruct_one(
     if let Some(index) = p.data.drafts.iter().position(|d| d.key == key) {
         return Ok(index);
     }
+    let (v, usage, estimated_usd) = request(p, &req, provider, update)?;
+    p.data.drafts.push(Draft {
+        estimated_usd,
+        candidate: None,
+        address,
+        model: c.model.clone(),
+        summary: v["summary"].as_str().context("Missing summary")?.into(),
+        source: v["source"].as_str().context("Missing source")?.into(),
+        usage,
+        key,
+    });
+    p.save_history()?;
+    Ok(p.data.drafts.len() - 1)
+}
+
+fn request(
+    p: &Project,
+    req: &Value,
+    provider: &dyn Provider,
+    update: &mut dyn FnMut(usize) -> bool,
+) -> Result<(Value, Value, Option<f64>)> {
+    let c = &p.config;
     if let Some(price) = &c.pricing {
         ensure!(
             price.model == c.model && price.input_per_million > 0. && price.output_per_million > 0.,
@@ -223,7 +248,7 @@ fn reconstruct_one(
             "Estimated project budget exceeded"
         );
     }
-    let (response, usage) = provider.generate(&req, update)?;
+    let (response, usage) = provider.generate(req, update)?;
     let v: Value = serde_json::from_str(&response)?;
     let estimated_usd = c.pricing.as_ref().map(|price| {
         price.cost(
@@ -235,15 +260,5 @@ fn reconstruct_one(
                 .unwrap_or(c.output_tokens.into()),
         )
     });
-    p.data.drafts.push(Draft {
-        estimated_usd,
-        address,
-        model: c.model.clone(),
-        summary: v["summary"].as_str().context("Missing summary")?.into(),
-        source: v["source"].as_str().context("Missing source")?.into(),
-        usage,
-        key,
-    });
-    p.save_history()?;
-    Ok(p.data.drafts.len() - 1)
+    Ok((v, usage, estimated_usd))
 }

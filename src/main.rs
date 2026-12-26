@@ -287,6 +287,38 @@ impl Desk {
                                 ])?;
                                 p.save()?;
                             }
+                            "Propose" | "Versions" | "Accept" | "Revert" => {
+                                msg = match action {
+                                    "Propose" => {
+                                        let limit=dialog(&["--entry","--text=Send scalar context and corrections to OpenAI. Maximum paid attempts (1 to 3)","--entry-text","2"])?.parse()?;
+                                        match ai::candidate::propose(
+                                            p,
+                                            addr,
+                                            limit,
+                                            &ai::OpenAi,
+                                            &mut |i, n| {
+                                                let _ = tx.send(Event::Progress(format!(
+                                                    "Proposal {i} / {limit} • {n} bytes"
+                                                )));
+                                                control.load(Relaxed) != 2
+                                            },
+                                        ) {
+                                            Ok(_) => {
+                                                "Review validation results before accepting".into()
+                                            }
+                                            Err(e) => format!("{e:#}"),
+                                        }
+                                    }
+                                    "Accept" => {
+                                        let id=dialog(&["--entry","--text=Version number to revalidate and use for scalar export"])?.parse()?;
+                                        ai::candidate::select(p, addr, Some(id))?
+                                    }
+                                    "Revert" => ai::candidate::select(p, addr, None)?,
+                                    _ => "Proposal history".into(),
+                                };
+                                let _ =
+                                    tx.send(Event::Detail(addr, ai::candidate::history(p, addr)));
+                            }
                             "AI graph" => {
                                 let order = ai::plan(p, addr, 32)?;
                                 let prompt = format!(
@@ -809,7 +841,7 @@ impl Render for Desk {
                                 },
                             },
                         ))
-                        .child(pane("OPENAI   /   REVIEW ONLY", draft)),
+                        .child(pane("OPENAI   /   REVIEW", draft)),
                 );
         }
         root.child(row().flex_1().min_h_0().child(list).child(main))
@@ -820,6 +852,17 @@ impl Render for Desk {
                     .child(format!("{} / {}", c.model, c.effort))
                     .child(button("Reconstruct", cx))
                     .child(button("AI graph", cx))
+                    .when(
+                        self.buildable
+                            .get(&self.selected)
+                            .is_some_and(|t| matches!(*t, "scalar" | "graph")),
+                        |r| {
+                            r.child(button("Propose", cx))
+                                .child(button("Versions", cx))
+                                .child(button("Accept", cx))
+                                .child(button("Revert", cx))
+                        },
+                    )
                     .child(button("Optimize", cx))
                     .child(if c.optimize { "-O3" } else { "-O0" })
                     .child(if process {

@@ -3,7 +3,7 @@ use omskap_core::*;
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().context(
-        "auto/links/host-c/hosted DIR | bolt DIR | ssa-rebuild DIR | coverage DIR | profile DIR meteor/generic/host | ai-plan/ai-graph DIR HEX LIMIT | new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | explore/trace/ssa-export/ssa-reference/ssa-c DIR HEX [ARGS : WORDS] | show/ssa/cfg/source/validate/export/ai DIR HEX",
+        "propose DIR HEX ATTEMPTS | proposals/revert DIR HEX | accept DIR HEX ID | auto/links/host-c/hosted DIR | bolt DIR | ssa-rebuild DIR | coverage DIR | profile DIR meteor/generic/host | ai-plan/ai-graph DIR HEX LIMIT | new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | explore/trace/ssa-export/ssa-reference/ssa-c DIR HEX [ARGS : WORDS] | show/ssa/cfg/source/validate/export/ai DIR HEX",
     )?;
     let dir = args.next().context("Missing project directory")?.into();
     let mut p = if cmd == "new" {
@@ -63,6 +63,37 @@ fn main() -> Result<()> {
     if cmd == "profile" {
         p.set_profile(&args.next().context("Expected meteor, generic or host")?)?;
         println!("{}", p.config.cpu);
+        return Ok(());
+    }
+    if matches!(cmd.as_str(), "propose" | "proposals" | "accept" | "revert") {
+        let addr = u64::from_str_radix(
+            args.next()
+                .context("Expected hex address")?
+                .trim_start_matches("0x"),
+            16,
+        )?;
+        let output = match cmd.as_str() {
+            "propose" => ai::candidate::propose(
+                &mut p,
+                addr,
+                args.next().context("Expected attempt limit")?.parse()?,
+                &ai::OpenAi,
+                &mut |attempt, bytes| {
+                    if bytes == 0 {
+                        eprintln!("Pass {attempt}");
+                    }
+                    true
+                },
+            )?,
+            "accept" => ai::candidate::select(
+                &mut p,
+                addr,
+                Some(args.next().context("Expected proposal ID")?.parse()?),
+            )?,
+            "revert" => ai::candidate::select(&mut p, addr, None)?,
+            _ => ai::candidate::history(&p, addr),
+        };
+        println!("{output}");
         return Ok(());
     }
     if matches!(cmd.as_str(), "ai-plan" | "ai-graph") {

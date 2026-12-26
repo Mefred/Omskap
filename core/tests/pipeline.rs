@@ -1182,3 +1182,65 @@ fn dynamic_and_static_jump_targets_execute_after_reopening() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Linux user namespaces and bubblewrap"]
+fn isolated_candidate_corrects_revalidates_and_rolls_back() -> Result<()> {
+    use ai::candidate::{active, propose, select};
+    struct Repair(std::cell::Cell<usize>);
+    impl ai::Provider for Repair {
+        fn generate(
+            &self,
+            req: &Value,
+            _: &mut dyn FnMut(usize) -> bool,
+        ) -> Result<(String, Value)> {
+            let tries = self.0.get();
+            self.0.set(tries + 1);
+            let input: Value = serde_json::from_str(req["input"].as_str().unwrap())?;
+            let steps = if tries == 0 {
+                json!([{"op":"constant","a":0,"b":0,"c":0}])
+            } else {
+                assert!(
+                    input["correction"]["failure"]
+                        .as_str()
+                        .unwrap()
+                        .contains("input 0 | original 7 | rebuilt 0")
+                );
+                json!([{"op":"constant","a":3,"b":0,"c":0},
+                  {"op":"mul","a":0,"b":1,"c":0},
+                  {"op":"constant","a":7,"b":0,"c":0},
+                  {"op":"add","a":2,"b":3,"c":0}])
+            };
+            Ok((
+                json!({"summary":"arithmetic","steps":steps}).to_string(),
+                json!({"total_tokens":123}),
+            ))
+        }
+    }
+    let (_dir, mut p) = fixture(false);
+    p.discover(|_, _| true)?;
+    let address = *p.data.functions.keys().last().unwrap();
+    let provider = Repair(std::cell::Cell::new(0));
+    let report = propose(&mut p, address, 2, &provider, &mut |_, _| true)?;
+    assert!(
+        report.contains("#0 rejected") && report.contains("#1 review"),
+        "{report}"
+    );
+    assert!(p.data.runs.is_empty());
+    assert!(select(&mut p, address, Some(0)).is_err());
+    p.data.drafts[1].source = "not C and must never be compiled".into();
+    select(&mut p, address, Some(1))?;
+    let mut p = Project::open(p.dir)?;
+    assert_eq!(active(&p, address), Some(1));
+    native::export(&mut p, address)?;
+    let path = p
+        .dir
+        .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+    assert_eq!(Command::new(path).arg("9").output()?.stdout, b"34\n");
+    select(&mut p, address, None)?;
+    let mut p = Project::open(p.dir)?;
+    assert_eq!(active(&p, address), None);
+    propose(&mut p, address, 2, &provider, &mut |_, _| true)?;
+    assert_eq!(provider.0.get(), 2);
+    Ok(())
+}

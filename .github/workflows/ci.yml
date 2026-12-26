@@ -16,4 +16,4 @@ jobs:
       - run: |
           python3 -m venv .venv
           .venv/bin/pip install -r requirements-trace.txt
-          OMSKAP_PYTHON="$PWD/.venv/bin/python" cargo test --locked --workspace -- --ignored --skip rewritten_cat --skip hosted_app
+          OMSKAP_PYTHON="$PWD/.venv/bin/python" cargo test --locked --workspace -- --ignored --skip rewritten_cat --skip hosted_app --skip isolated_candidate
