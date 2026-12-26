@@ -1,0 +1,10 @@
+[[case]]
+name = "merge uneven files"
+args = ["-d,:", "first", "second", "first"]
+status = 0
+
+[[case]]
+name = "serial from stdin and file"
+args = ["-s", "-d:", "-", "first"]
+stdin = "a\nb\nc\n"
+status = 0

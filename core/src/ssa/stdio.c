@@ -86,7 +86,7 @@ static int render_format(U *s,FILE *out,unsigned index,U fmt,U list){
                 }
             }
         }
-        int wide=*p=='l'||*p=='z';
+        int wide=*p=='l'||*p=='z'||*p=='j'||*p=='t';
         if(wide){
             char length=*p++;
             if(length=='l' && *p=='l')++p;

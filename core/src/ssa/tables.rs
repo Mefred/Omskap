@@ -58,7 +58,7 @@ fn read(data: &Tables<'_>, address: u64, width: u8) -> Option<u64> {
     Some(u64::from_le_bytes(word))
 }
 
-const LIMIT: usize = 256;
+const LIMIT: usize = 512;
 type Set = Option<Vec<u64>>;
 fn bounded(mut set: Vec<u64>) -> Set {
     set.sort_unstable();
@@ -120,13 +120,8 @@ impl Graph {
             };
             let count = visits.entry(ip).or_default();
             *count += 1;
-            if *count > 9 {
-                continue;
-            }
             let mut state = entries[&ip].clone();
-            if *count == 9 {
-                state.clear();
-            }
+
             if let Some(&(slot, max)) = limits.get(&ip) {
                 state.insert(slot, (0..=max).collect());
             }
@@ -149,6 +144,10 @@ impl Graph {
                 if let Some(xs) = &v[id] {
                     sites.insert(site, xs.clone());
                 } else {
+                    // A later join with unknown input does not invalidate earlier guarded jump evidence.
+                    if !calls {
+                        return;
+                    }
                     sites.remove(&site);
                 }
             };
@@ -184,11 +183,18 @@ impl Graph {
                     }
                     Entry::Occupied(mut e) => {
                         let mut changed = false;
+                        let widen = visits.get(&next).copied().unwrap_or(0) >= 8;
                         e.get_mut().retain(|slot, old| {
                             if let Some(incoming) = state.get(slot)
                                 && let Some(join) =
                                     bounded(old.iter().chain(incoming).copied().collect())
                             {
+                                // Drop only growing sets at loop headers. Invariant
+                                // table bases must survive unrelated induction variables.
+                                if widen && *old != join {
+                                    changed = true;
+                                    return false;
+                                }
                                 changed |= *old != join;
                                 *old = join;
                                 true

@@ -24,7 +24,7 @@ mod unwind;
 
 // Increment when indirect discovery evidence must be recomputed. Old
 // snapshots lack this field and are refreshed on their next scan.
-const INDIRECT_VERSION: u32 = 1;
+const INDIRECT_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Config {

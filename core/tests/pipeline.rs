@@ -1648,6 +1648,8 @@ fn hosted_app_coreutils_regression_matrix() -> Result<()> {
         ("link", 10),
         ("unlink", 8),
         ("cut", 10),
+        ("paste", 10),
+        ("uniq", 11),
     ] {
         let dir = tempfile::tempdir()?;
         let mut p = Project::create(

@@ -1,0 +1,17 @@
+[[case]]
+name = "count case-insensitive groups"
+args = ["-ic"]
+stdin = "Apple\napple\nPear\npear\npear\nplum\n"
+status = 0
+
+[[case]]
+name = "duplicate fields to file"
+args = ["-f1", "-d", "records", "out"]
+files = { records = "1 red\n2 red\n3 blue\n" }
+status = 0
+
+[[case]]
+name = "zero terminated unique entries"
+args = ["-zu"]
+stdin = "a\u0000a\u0000b\u0000"
+status = 0

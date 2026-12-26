@@ -270,6 +270,7 @@ fn lift(
     imports: &mut BTreeMap<u64, String>,
     callbacks: &mut BTreeSet<u64>,
     terminal: &BTreeSet<u64>,
+    end: Option<u64>,
 ) -> Result<Graph> {
     let mut f = p
         .data
@@ -338,7 +339,12 @@ fn lift(
                 successors.clear();
             }
         }
-        if flow == Flow::Call && terminal.contains(&i.near_branch_target()) {
+        // A returning call needs its continuation inside the same frame.
+        // A call ending exactly at the FDE boundary often enters a fatal
+        // diagnostic. Direct emission traps if it unexpectedly returns.
+        if (matches!(flow, Flow::Call | Flow::IndirectCall) && end == Some(next))
+            || (flow == Flow::Call && terminal.contains(&i.near_branch_target()))
+        {
             successors.clear();
         }
         pending.extend(&successors);
@@ -395,6 +401,7 @@ pub fn source(p: &Project) -> Result<String> {
         "Custom initialization or executable TLS requires a loader"
     );
     let terminal = terminal_sites(p, &links);
+    let ranges = crate::unwind::elf_ranges(&file);
     let mut pending = vec![root];
     let mut graphs = BTreeMap::new();
     let mut imports = BTreeMap::new();
@@ -405,8 +412,17 @@ pub fn source(p: &Project) -> Result<String> {
         }
         ensure!(graphs.len() < 256, "Hosted procedure limit");
         let mut taken = BTreeSet::new();
-        let graph = lift(p, &file, &links, ip, &mut imports, &mut taken, &terminal)
-            .with_context(|| format!("Procedure {ip:x}"))?;
+        let graph = lift(
+            p,
+            &file,
+            &links,
+            ip,
+            &mut imports,
+            &mut taken,
+            &terminal,
+            ranges.get(&ip).copied(),
+        )
+        .with_context(|| format!("Procedure {ip:x}"))?;
         pending.extend(taken.difference(&callbacks).copied());
         callbacks.extend(taken);
         pending.extend(graph.call_targets().into_values());
