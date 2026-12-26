@@ -1601,3 +1601,97 @@ fn hosted_app_auto_statically_rebuilds_gnu_cat() -> Result<()> {
     assert!(!p.dir.join("bolt-native").exists());
     Ok(())
 }
+
+#[test]
+fn workload_import_validates_before_replacing_project_cases() -> Result<()> {
+    use omskap_core::application::cases;
+    let (dir, mut p) = fixture(false);
+    let mut stale = p.clone();
+    let path = dir.path().join("suite.toml");
+    let valid = include_str!("../../fixtures/workloads/cat.toml");
+    fs::write(&path, valid)?;
+    let summary = cases(&mut p, Some(&path))?;
+    assert!(summary.contains("22 validation cases") && summary.contains("binary pipe • pipes"));
+    assert_eq!(summary, cases(&mut p, None)?);
+    for invalid in [
+        "case=[]",
+        "[[case]]\nname='bad'\nstdin_file='../input.bin'",
+        "[[case]]\nname='bad'\nunknown_key=1",
+    ] {
+        fs::write(&path, invalid)?;
+        if invalid == "case=[]" {
+            assert!(cases(&mut stale, Some(&path)).is_err());
+        } else {
+            assert!(cases(&mut p, Some(&path)).is_err());
+        }
+        assert_eq!(fs::read_to_string(p.dir.join("cases.toml"))?, valid);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Debian GNU coreutils 9.7 and bubblewrap"]
+fn hosted_app_coreutils_regression_matrix() -> Result<()> {
+    use object::Object;
+    use omskap_core::application;
+    for (name, n) in [
+        ("echo", 14),
+        ("basename", 10),
+        ("dirname", 10),
+        ("true", 8),
+        ("head", 12),
+        ("printenv", 10),
+        ("fold", 10),
+        ("expand", 10),
+        ("unexpand", 10),
+        ("comm", 10),
+        ("link", 10),
+        ("unlink", 8),
+        ("cut", 10),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let mut p = Project::create(
+            dir.path().join("app"),
+            &std::path::Path::new("/usr/bin").join(name),
+        )?;
+        p.config.optimize = false;
+        p.discover(|_, _| true)?;
+        if n > 8 {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../fixtures/workloads/{name}.toml"));
+            application::cases(&mut p, Some(&path))?;
+        }
+        let report = omskap_core::ssa::host::rebuild(&mut p, |_| true)
+            .map_err(|e| anyhow::anyhow!("{name}: {e:#}"))?;
+        assert!(
+            report.contains(&format!("{n} isolated cases passed")),
+            "{name}: {report}"
+        );
+        let path = p
+            .dir
+            .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+        let bytes = fs::read(&path)?;
+        let file = object::File::parse(&*bytes)?;
+        assert!(
+            file.section_by_name(".interp").is_none() && file.section_by_name(".dynamic").is_none()
+        );
+        if name == "echo" {
+            let mut p = Project::open(p.dir)?;
+            let report = application::benchmark(&mut p, 2, |_| true)?;
+            assert!(report.contains("2 runs per case") && report.contains("Suite SHA-256"));
+            let p2 = Project::open(p.dir.clone())?;
+            assert_eq!(
+                native::last_report(&p2, p.config.entry),
+                Some(report.as_str())
+            );
+            fs::write(&path, b"unexpected replacement")?;
+            assert!(
+                application::benchmark(&mut p, 1, |_| true)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("changed")
+            );
+        }
+    }
+    Ok(())
+}

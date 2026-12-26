@@ -4,7 +4,7 @@ use super::*;
 use object::ObjectSection;
 use std::{os::unix::fs::PermissionsExt, process::Command, time::Instant};
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Trial {
     name: String,
@@ -31,6 +31,24 @@ struct Observation {
 }
 fn workload(p: &Project) -> Result<Vec<Trial>> {
     let path = p.dir.join("cases.toml");
+    if path.try_exists()? {
+        parse_cases(Some(&read_suite(&path)?))
+    } else {
+        parse_cases(None)
+    }
+}
+fn read_suite(path: &Path) -> Result<String> {
+    let info = fs::metadata(path)?;
+    ensure!(
+        info.is_file() && info.len() <= 8 * 1024 * 1024,
+        "Expected a suite up to 8 MiB"
+    );
+    Ok(fs::read_to_string(path)?)
+}
+fn plain(name: &str) -> bool {
+    !name.contains('/') && !matches!(name, "" | "." | "..") && !name.contains('\0')
+}
+fn parse_cases(input: Option<&str>) -> Result<Vec<Trial>> {
     let mut cases = vec![];
     for (label, args, stdin) in [
         ("empty input", vec![], ""),
@@ -49,12 +67,66 @@ fn workload(p: &Project) -> Result<Vec<Trial>> {
             ..Default::default()
         });
     }
-    if path.exists() {
-        let suite: Suite = toml::from_str(&fs::read_to_string(path)?)?;
+    if let Some(input) = input {
+        let suite: Suite = toml::from_str(input)?;
         ensure!(suite.case.len() <= 128, "Too many additional cases");
+        for t in &suite.case {
+            ensure!(
+                !t.name.trim().is_empty() && !t.name.contains(['\n', '\r']),
+                "Invalid case name"
+            );
+            ensure!(
+                t.files.keys().all(|name| plain(name)),
+                "Expected plain filename"
+            );
+            if let Some(name) = &t.stdin_file {
+                ensure!(
+                    t.stdin.is_empty()
+                        && plain(name)
+                        && (t.files.contains_key(name)
+                            || matches!(name.as_str(), "binary" | "first" | "second")),
+                    "Invalid stdin_file"
+                );
+            }
+            ensure!(
+                t.env.keys().all(|name| !name.is_empty()
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')),
+                "Invalid environment variable"
+            );
+            ensure!(
+                !t.args
+                    .iter()
+                    .chain(t.env.values())
+                    .any(|v| v.contains('\0')),
+                "NUL in process parameter"
+            );
+        }
         cases.extend(suite.case);
     }
     Ok(cases)
+}
+
+/// Validate an external suite before atomically installing its original TOML.
+pub fn cases(p: &mut Project, source: Option<&Path>) -> Result<String> {
+    let cases = if let Some(path) = source {
+        let text = read_suite(path)?;
+        let cases = parse_cases(Some(&text))?;
+        let dest = p.dir.join("cases.toml");
+        p.commit_with(Some(&BTreeSet::new()), || atomic(&dest, text.as_bytes()))?;
+        cases
+    } else {
+        workload(p)?
+    };
+    let mut out = format!("{} validation cases\n", cases.len());
+    for trial in cases {
+        out += &format!(
+            "{} • {} • {} arguments\n",
+            trial.name,
+            if trial.pipe { "pipes" } else { "files" },
+            trial.args.len()
+        );
+    }
+    Ok(out)
 }
 
 fn isolated(executable: &Path, trial: &Trial) -> Result<(Observation, u128)> {
@@ -235,81 +307,176 @@ pub(crate) fn compare(
     dir: &Path,
     update: &mut dyn FnMut(String) -> bool,
 ) -> Result<String> {
-    let cases = workload(p)?;
+    compare_trials(&workload(p)?, dir, 1, update)
+}
+fn compare_trials(
+    cases: &[Trial],
+    dir: &Path,
+    rounds: usize,
+    update: &mut dyn FnMut(String) -> bool,
+) -> Result<String> {
     let mut report = String::new();
     let mut success = false;
     let mut timings = [vec![], vec![]];
     let paths = [dir.join("original"), dir.join("runner")];
     for (i, trial) in cases.iter().enumerate() {
-        ensure!(
-            update(format!("Case {}/{} • {}", i + 1, cases.len(), trial.name)),
-            "Canceled"
-        );
-        let mut results = [None, None];
-        for index in [i % 2, 1 - i % 2] {
-            let (result, time) =
-                isolated(&paths[index], trial).with_context(|| trial.name.clone())?;
-            timings[index].push(time);
-            results[index] = Some(result);
-        }
-        let [Some(a), Some(b)] = results else {
-            unreachable!()
-        };
-        ensure!(
-            trial.status.is_none_or(|n| n == a.status),
-            "{}: expected {:?}, original exited {}",
-            trial.name,
-            trial.status,
-            a.status
-        );
-        ensure!(
-            a.status == b.status,
-            "{}: exit {} vs {}",
-            trial.name,
-            a.status,
-            b.status
-        );
-        for (stream, left, right) in [
-            ("stdout", &a.stdout, &b.stdout),
-            ("stderr", &a.stderr, &b.stderr),
-        ] {
-            if left != right {
-                let offset = left
-                    .iter()
-                    .zip(right)
-                    .position(|(x, y)| x != y)
-                    .unwrap_or(left.len().min(right.len()));
-                anyhow::bail!(
-                    "{}: {stream} mismatch at byte {offset} ({} vs {} bytes)",
+        let mut pair = [Vec::new(), Vec::new()];
+        for round in 0..rounds {
+            ensure!(
+                update(format!(
+                    "Case {}/{} • {} • {}/{}",
+                    i + 1,
+                    cases.len(),
                     trial.name,
-                    left.len(),
-                    right.len()
+                    round + 1,
+                    rounds
+                )),
+                "Canceled"
+            );
+            let mut results = [None, None];
+            let first = (i + round) % 2;
+            for index in [first, 1 - first] {
+                let (result, time) =
+                    isolated(&paths[index], trial).with_context(|| trial.name.clone())?;
+                pair[index].push(time);
+                results[index] = Some(result);
+            }
+            let [Some(a), Some(b)] = results else {
+                unreachable!()
+            };
+            ensure!(
+                trial.status.is_none_or(|n| n == a.status),
+                "{}: expected {:?}, original exited {}",
+                trial.name,
+                trial.status,
+                a.status
+            );
+            ensure!(
+                a.status == b.status,
+                "{}: exit {} vs {}",
+                trial.name,
+                a.status,
+                b.status
+            );
+            for (stream, left, right) in [
+                ("stdout", &a.stdout, &b.stdout),
+                ("stderr", &a.stderr, &b.stderr),
+            ] {
+                if left != right {
+                    let offset = left
+                        .iter()
+                        .zip(right)
+                        .position(|(x, y)| x != y)
+                        .unwrap_or(left.len().min(right.len()));
+                    anyhow::bail!(
+                        "{}: {stream} mismatch at byte {offset} ({} vs {} bytes)",
+                        trial.name,
+                        left.len(),
+                        right.len()
+                    );
+                }
+            }
+            ensure!(
+                a.files == b.files,
+                "{}: different filesystem results",
+                trial.name
+            );
+            success |= a.status == 0;
+            if round + 1 == rounds {
+                report += &format!(
+                    "{} • exit {} • {} out / {} err bytes",
+                    trial.name,
+                    a.status,
+                    a.stdout.len(),
+                    a.stderr.len()
                 );
             }
         }
-        ensure!(
-            a.files == b.files,
-            "{}: different filesystem results",
-            trial.name
-        );
-        success |= a.status == 0;
-        report += &format!(
-            "{} • exit {} • {} out / {} err bytes\n",
-            trial.name,
-            a.status,
-            a.stdout.len(),
-            a.stderr.len()
-        );
+        let [a, b] = pair.map(median);
+        timings[0].push(a);
+        timings[1].push(b);
+        if rounds > 1 {
+            report += &format!(" • {a} → {b} µs");
+        }
+        report.push('\n');
     }
     ensure!(success, "No successful original executions");
-    let [old, new] = timings.map(|mut samples| {
-        samples.sort_unstable();
-        samples[samples.len() / 2]
-    });
+    let [old, new] = timings.map(median);
     Ok(format!(
         "{} isolated cases passed • median wall µs incl. sandbox {old} → {new}\n{report}",
         cases.len()
     ))
+}
+
+fn median(mut values: Vec<u128>) -> u128 {
+    values.sort_unstable();
+    let mid = values.len() / 2;
+    (values[mid] + values[(values.len() - 1) / 2]) / 2
+}
+
+/// Recheck the last published application for this profile without rebuilding.
+pub fn benchmark(
+    p: &mut Project,
+    rounds: usize,
+    mut update: impl FnMut(String) -> bool,
+) -> Result<String> {
+    ensure!((1..=15).contains(&rounds), "Choose 1 to 15 repetitions");
+    let (name, digest) = p
+        .data
+        .runs
+        .iter()
+        .rev()
+        .filter(|run| {
+            run.address == p.config.entry
+                && run.cpu == p.config.cpu
+                && run.target == p.config.target
+                && run.optimized == p.config.optimize
+        })
+        .find_map(|r| Some((r.artifact.clone()?, r.artifact_hash.clone()?)))
+        .context("Build a hosted or BOLT application with this profile first")?;
+    ensure!(
+        plain(&name) && (name.starts_with("hosted-") || name == "bolt-native"),
+        "Invalid application name"
+    );
+    let bytes = fs::read(p.dir.join(&name))?;
+    ensure!(
+        hash(&bytes) == digest,
+        "Published application changed. Rebuild before benchmarking"
+    );
+    let temp = tempfile::tempdir()?;
+    snapshot(p, temp.path())?;
+    let path = temp.path().join("runner");
+    fs::write(&path, bytes)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    let trials = workload(p)?;
+    let suite = hash(&serde_json::to_vec(&trials)?);
+    let result = compare_trials(&trials, temp.path(), rounds, &mut update);
+    let details = match &result {
+        Ok(out) => out.clone(),
+        Err(err) => format!("Comparison failed • {err:#}"),
+    };
+    let report = format!(
+        "{name} • {rounds} runs per case • {details}\nArtifact SHA-256 {digest}\nSuite SHA-256 {suite}"
+    );
+    p.data.runs.push(native::Run {
+        address: p.config.entry,
+        cpu: p.config.cpu.clone(),
+        target: p.config.target.clone(),
+        optimized: p.config.optimize,
+        artifact: None,
+        artifact_hash: None,
+        report_index: p.data.reports.len(),
+    });
+    p.data.reports.push(report.clone());
+    if let Err(err) = p.save_history() {
+        p.data.runs.pop();
+        p.data.reports.pop();
+        return Err(err);
+    }
+    if result.is_err() {
+        return Err(native::Rejected(report).into());
+    }
+    Ok(report)
 }
 
 /// LLVM BOLT rewrites eligible machine functions in place, preserving the

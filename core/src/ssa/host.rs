@@ -451,6 +451,12 @@ pub fn source(p: &Project) -> Result<String> {
         direct::emit(&mut text, &graphs, root, Some(&imports))?,
         "Unresolved indirect transfer in hosted program"
     );
+    if callbacks.is_empty() {
+        // Some programs link no address-taken code. Fail closed if a
+        // library ever requests a guest callback in that situation.
+        text.push_str("static U guest_callback(U pc,U a,U b,U sp){abort();}\n");
+        return Ok(text);
+    }
     text.push_str(
         "static U guest_callback(U pc,U first,U second,U sp){
     static unsigned depth;

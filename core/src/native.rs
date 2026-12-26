@@ -20,6 +20,8 @@ pub struct Run {
     pub optimized: bool,
     pub artifact: Option<String>,
     pub report_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_hash: Option<String>,
 }
 
 pub fn last_report(p: &Project, address: u64) -> Option<&str> {
@@ -281,8 +283,16 @@ pub(crate) fn record_run(
     report: String,
 ) -> Result<String> {
     let destination = artifact.as_ref().map(|name| p.dir.join(name));
+    let artifact_hash = if let Some(name) = &artifact
+        && (name.starts_with("hosted-") || name == "bolt-native")
+    {
+        Some(hash(&fs::read(dir.join("runner"))?))
+    } else {
+        None
+    };
     let revision = p.revision();
     p.data.runs.push(Run {
+        artifact_hash,
         address,
         cpu: p.config.cpu.clone(),
         target: p.config.target.clone(),

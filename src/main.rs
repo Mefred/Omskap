@@ -212,12 +212,28 @@ impl Desk {
                                 msg = report.lines().next().unwrap_or_default().to_owned();
                                 let _ = tx.send(Event::Detail(addr, report));
                             }
-                            "Auto build" | "Hosted" | "BOLT" => {
+                            "Load cases" => {
+                                let file = dialog(&[
+                                    "--file-selection",
+                                    "--title=Replace project validation cases with a TOML suite",
+                                    "--file-filter=*.toml",
+                                ])?;
+                                let report =
+                                    omskap_core::application::cases(p, Some(file.as_ref()))?;
+                                msg = report.lines().next().unwrap_or_default().to_string();
+                                let _ = tx.send(Event::Detail(addr, report));
+                            }
+                            "Auto build" | "Hosted" | "BOLT" | "Benchmark" => {
                                 let mut progress = |line| {
+                                    while control.load(Relaxed) == 1 {
+                                        thread::sleep(Duration::from_millis(80));
+                                    }
                                     let _ = tx.send(Event::Progress(line));
                                     control.load(Relaxed) != 2
                                 };
-                                let result = if action == "Auto build" {
+                                let result = if action == "Benchmark" {
+                                    omskap_core::application::benchmark(p, 3, &mut progress)
+                                } else if action == "Auto build" {
                                     omskap_core::application::automatic(p, &mut progress)
                                 } else if action == "Hosted" {
                                     omskap_core::ssa::host::rebuild(p, &mut progress)
@@ -737,6 +753,8 @@ impl Render for Desk {
                         .child(button("Auto build", cx))
                         .child(button("Hosted", cx))
                         .child(button("BOLT", cx))
+                        .child(button("Load cases", cx))
+                        .child(button("Benchmark", cx))
                 })
                 .child(caption(format!("BLOCKS   {}", blocks.len())))
                 .child(block_link("All".into(), None, cx));
