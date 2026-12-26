@@ -73,7 +73,10 @@ static void init_state(U *s,const U *a){
     s[8]=a[0];s[7]=a[1];s[3]=a[2];s[5]=STACK+65528;s[22]=TLS;
 }
 #include <ctype.h>
+static U short_name,slot_optind,slot_opterr,slot_optarg,slot_optopt;
 static void bind_streams(void);
+static U extended_service(U*,unsigned);
+static void run_handlers(void);
 static U invoke(U *s,unsigned service){
     U a=s[8],b=s[7],c=s[3],result=0;
     errno=(int)load(TLS+128,4);
@@ -132,7 +135,7 @@ static U invoke(U *s,unsigned service){
     case 35: result=ferror(stream(a));break;
     case 36: result=(uint32_t)fflush(a?stream(a):NULL);break;
     case 37: result=open_stream(a,b);break;
-    case 38: result=(uint32_t)fclose(stream(a));streams[a-STREAM_BASE]=NULL;break;
+    case 38: result=(uint32_t)fclose(stream(a));streams[(a-STREAM_BASE)/STREAM_STEP]=NULL;break;
     case 39: result=(uint32_t)fileno(stream(a));break;
     case 40: result=(uint32_t)fputc((int)a,stream(b));break;
     case 41: result=(uint32_t)fgetc(stream(a));break;
@@ -159,7 +162,7 @@ static U invoke(U *s,unsigned service){
         break;
     }
     case 49: result=TLS+160;break;
-    default: abort();
+    default: result=extended_service(s,service);break;
     }
     store(TLS+128,(unsigned)errno,4);
     s[1]=result;
@@ -178,7 +181,13 @@ int main(int argc,char **argv,char **envp){
     if(getrandom(tls_area+40,8,0)!=8)abort();
     tls_area[40]=0;
     streams[0]=stdin;streams[1]=stdout;streams[2]=stderr;
+    const char *slash=strrchr(argv[0],'/');
+    short_name=load(ARGS,8)+(slash?slash+1-argv[0]:0);
     bind_streams();
+    if(slot_optind)store(slot_optind,1,4);
+    if(slot_opterr)store(slot_opterr,1,4);
+    if(slot_optopt)store(slot_optopt,'?',4);
+    if(atexit(run_handlers))abort();
     store(TLS+160,TLS+512,8);
     memcpy(tls_area+256,*__ctype_b_loc()-128,384*sizeof(unsigned short));
     store(STACK+65528,STOP,8);

@@ -8,7 +8,7 @@ pub(crate) struct Links {
     pub slots: BTreeMap<u64, String>,
     pub stubs: BTreeMap<u64, String>,
     pub relative: BTreeMap<u64, u64>,
-    pub streams: BTreeMap<u64, String>,
+    pub copies: BTreeMap<u64, String>,
     pub other: BTreeMap<u64, u32>,
 }
 impl Links {
@@ -26,10 +26,21 @@ impl Links {
                                 .dynamic_symbol_table()
                                 .context("Missing copy symbol")?
                                 .symbol_by_index(index)?;
-                            if sym.size() == 8
-                                && matches!(sym.name()?, "stdin" | "stdout" | "stderr")
-                            {
-                                links.streams.insert(address, sym.name()?.into());
+                            if matches!(
+                                (sym.size(), sym.name()?),
+                                (
+                                    8,
+                                    "stdin"
+                                        | "stdout"
+                                        | "stderr"
+                                        | "__progname"
+                                        | "__progname_full"
+                                        | "program_invocation_name"
+                                        | "program_invocation_short_name"
+                                        | "optarg"
+                                ) | (4, "optind" | "opterr" | "optopt")
+                            ) {
+                                links.copies.insert(address, sym.name()?.into());
                                 continue;
                             }
                         }
@@ -179,8 +190,8 @@ pub fn report(p: &Project) -> Result<String> {
         };
         report += &format!("{addr:x}  {name}  {support}\n");
     }
-    for (addr, name) in links.streams {
-        report += &format!("{addr:x}  {name}  stream copy\n");
+    for (addr, name) in links.copies {
+        report += &format!("{addr:x}  {name}  runtime copy\n");
     }
     for (addr, kind) in links.other {
         report += &format!("{addr:x}  relocation {kind}  unbound\n");

@@ -8,7 +8,10 @@ use object::{Object, ObjectSection};
 use std::collections::BTreeSet;
 
 pub(crate) fn terminates(name: &str) -> bool {
-    matches!(name, "__stack_chk_fail" | "abort" | "exit")
+    matches!(
+        name,
+        "__stack_chk_fail" | "abort" | "exit" | "_exit" | "__assert_fail"
+    )
 }
 pub(crate) fn adapter(name: &str) -> Option<u8> {
     Some(match name {
@@ -41,17 +44,17 @@ pub(crate) fn adapter(name: &str) -> Option<u8> {
         "__printf_chk" => 27,
         "fprintf" => 28,
         "__fprintf_chk" => 29,
-        "fwrite" => 30,
-        "fread" => 31,
-        "fputs" => 32,
+        "fwrite_unlocked" | "fwrite" => 30,
+        "fread_unlocked" | "fread" => 31,
+        "fputs_unlocked" | "fputs" => 32,
         "fgets" => 33,
-        "feof" => 34,
-        "ferror" => 35,
-        "fflush" => 36,
+        "feof_unlocked" | "feof" => 34,
+        "ferror_unlocked" | "ferror" => 35,
+        "fflush_unlocked" | "fflush" => 36,
         "fopen" | "fopen64" => 37,
         "fclose" => 38,
         "fileno" => 39,
-        "fputc" | "putc" => 40,
+        "fputc_unlocked" | "fputc" | "putc" => 40,
         "fgetc" | "getc" => 41,
         "access" => 42,
         "readlink" => 43,
@@ -61,20 +64,58 @@ pub(crate) fn adapter(name: &str) -> Option<u8> {
         "strtol" => 47,
         "strtoul" => 48,
         "__ctype_b_loc" => 49,
+        "setlocale" => 50,
+        "bindtextdomain" => 51,
+        "textdomain" => 52,
+        "dcgettext" => 53,
+        "nl_langinfo" => 54,
+        "__ctype_get_mb_cur_max" => 55,
+        "mbrtoc32" => 56,
+        "mbsinit" => 57,
+        "iswprint" => 58,
+        "__cxa_atexit" => 59,
+        "_exit" => 60,
+        "getopt_long" => 61,
+        "fstat" => 62,
+        "fcntl" => 63,
+        "posix_fadvise" => 64,
+        "ioctl" => 65,
+        "getpagesize" => 66,
+        "aligned_alloc" => 67,
+        "lseek" => 68,
+        "copy_file_range" => 69,
+        "uname" => 70,
+        "__fpending" => 71,
+        "__freading" => 72,
+        "__fpurge" => 73,
+        "clearerr_unlocked" => 74,
+        "fseeko" => 75,
+        "__overflow" => 76,
+        "stpcpy" => 77,
+        "strerror_r" => 78,
+        "__vfprintf_chk" => 79,
+        "getopt" => 80,
+        "__assert_fail" => 81,
         _ => return None,
     })
 }
 
 fn memory(text: &mut String, file: &object::File<'_>, links: &Links) -> Result<()> {
     text.push_str("static void bind_streams(void){\n");
-    for (&addr, name) in &links.streams {
-        let id = match name.as_str() {
-            "stdin" => 0,
-            "stdout" => 1,
-            "stderr" => 2,
-            _ => bail!("Unknown stream"),
+    for (&addr, name) in &links.copies {
+        let value = match name.as_str() {
+            "stdin" => "STREAM_BASE",
+            "stdout" => "STREAM_BASE+STREAM_STEP",
+            "stderr" => "STREAM_BASE+2*STREAM_STEP",
+            "__progname" | "program_invocation_short_name" => "short_name",
+            "__progname_full" | "program_invocation_name" => "load(ARGS,8)",
+            "optind" | "opterr" | "optarg" | "optopt" => {
+                writeln!(text, "slot_{name}={addr};")?;
+                continue;
+            }
+            _ => bail!("Unknown runtime copy"),
         };
-        writeln!(text, "store({addr},STREAM_BASE+{id},8);")?;
+        writeln!(text, "store({addr},{value},8);")?;
     }
     text.push_str("}\n");
     let mut total = 0;
@@ -135,7 +176,7 @@ fn memory(text: &mut String, file: &object::File<'_>, links: &Links) -> Result<(
         )?;
     }
     text.push_str(&ro);
-    text.push_str("return NULL;}\n");
+    text.push_str("return stream_fields(a,n);}\n");
     text.push_str(&rw);
     text.push_str(
         "if(n<=sizeof args_area && a-ARGS<=sizeof args_area-n)return args_area+(a-ARGS);
@@ -153,6 +194,7 @@ fn lift(
     links: &Links,
     ip: u64,
     imports: &mut BTreeMap<u64, String>,
+    callbacks: &mut BTreeSet<u64>,
 ) -> Result<Graph> {
     let mut f = p
         .data
@@ -186,6 +228,15 @@ fn lift(
             .with_context(|| format!("Address {pc:x} outside .text"))?;
         let i = Decoder::with_ip(64, raw, pc, 0).decode();
         ensure!(!i.is_invalid(), "Undecodable at {pc:x}");
+        if i.mnemonic() == iced_x86::Mnemonic::Lea && i.is_ip_rel_memory_operand() {
+            let t = i.ip_rel_memory_address();
+            if t >= section.address()
+                && t - section.address() < section.size()
+                && p.data.functions.contains_key(&t)
+            {
+                callbacks.insert(t);
+            }
+        }
         let next = i.next_ip();
         let flow = i.flow_control();
         let mut successors = match flow {
@@ -268,12 +319,17 @@ pub fn source(p: &Project) -> Result<String> {
     let mut pending = vec![root];
     let mut graphs = BTreeMap::new();
     let mut imports = BTreeMap::new();
+    let mut callbacks = BTreeSet::new();
     while let Some(ip) = pending.pop() {
         if graphs.contains_key(&ip) || imports.contains_key(&ip) {
             continue;
         }
         ensure!(graphs.len() < 256, "Hosted procedure limit");
-        let graph = lift(p, &file, &links, ip, &mut imports)?;
+        let mut taken = BTreeSet::new();
+        let graph = lift(p, &file, &links, ip, &mut imports, &mut taken)
+            .with_context(|| format!("Procedure {ip:x}"))?;
+        pending.extend(taken.difference(&callbacks).copied());
+        callbacks.extend(taken);
         pending.extend(graph.call_targets().into_values());
         pending.extend(
             graph
@@ -283,11 +339,25 @@ pub fn source(p: &Project) -> Result<String> {
         );
         graphs.insert(ip, graph);
     }
+    // Restrict previously unknown callback calls to address-taken code.
+    // The generated switch traps if runtime evidence falls outside this set.
+    for g in graphs.values_mut() {
+        let constants = g.constants();
+        for b in g.blocks.values_mut() {
+            if let Exit::Call { target, .. } = b.exit
+                && b.call_candidates.is_empty()
+                && constants.get(&b.address).and_then(|v| v[target]).is_none()
+            {
+                b.call_candidates.extend(callbacks.iter().copied());
+            }
+        }
+    }
     let mut text = format!(
-        "#define HOSTED 1\n#define PROCESS 0\n{}\n{}\n{}\n",
+        "#define _GNU_SOURCE\n#define HOSTED 1\n#define PROCESS 0\n{}\n{}\n{}\n{}\n",
         include_str!("runtime.c"),
         include_str!("stdio.c"),
-        include_str!("host.c")
+        include_str!("host.c"),
+        include_str!("libc.c")
     );
     memory(&mut text, &file, &links)?;
     for (&addr, name) in &imports {
@@ -302,6 +372,11 @@ pub fn source(p: &Project) -> Result<String> {
         direct::emit(&mut text, &graphs, root, Some(&imports))?,
         "Unresolved indirect transfer in hosted program"
     );
+    text.push_str("static void guest_callback(U pc,U arg){U s[89]={0};s[8]=arg;s[22]=TLS;s[5]=STACK+65528;store(s[5],STOP,8);U ret; switch(pc){\n");
+    for addr in callbacks {
+        writeln!(text, "case {addr}:ret=f{addr}(s,0);break;")?;
+    }
+    text.push_str("default:abort();} if(ret!=STOP||s[5]!=STACK+65536)abort();}\n");
     Ok(text)
 }
 
