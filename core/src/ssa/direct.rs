@@ -100,9 +100,10 @@ pub(super) fn emit(
                         "
                         if(PROCESS && ret==STOP) return STOP;
                         if(ret!={resume}ULL) abort(); {}",
-                        if choices.iter().all(|t| imports
-                            .and_then(|map| map.get(t))
-                            .is_some_and(|name| host::terminates(name)))
+                        if (imports.is_some() && !g.blocks.contains_key(&resume))
+                            || choices.iter().all(|t| imports
+                                .and_then(|map| map.get(t))
+                                .is_some_and(|name| host::terminates(name)))
                         {
                             "abort();".into()
                         } else {

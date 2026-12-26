@@ -186,6 +186,61 @@ fn memory(text: &mut String, file: &object::File<'_>, links: &Links) -> Result<(
     Ok(())
 }
 
+// Compute may-return over decoded instructions, including loops. A branch
+// needs one returning arm. A direct call needs both a returning callee and
+// a returning continuation. Unknown addresses may return conservatively.
+fn terminal_sites(p: &Project, links: &Links) -> BTreeSet<u64> {
+    use std::collections::VecDeque;
+    let mut dependents = BTreeMap::<u64, Vec<(u64, Option<u64>)>>::new();
+    let mut sites = BTreeSet::new();
+    let mut work = VecDeque::new();
+    for raw in p.data.functions.values().flat_map(|f| &f.code) {
+        if !sites.insert(raw.ip) {
+            continue;
+        }
+        let i = Decoder::with_ip(64, &raw.bytes, raw.ip, 0).decode();
+        let ip = i.ip();
+        let next = i.next_ip();
+        let to = i.near_branch_target();
+        let flow = i.flow_control();
+        if matches!(
+            flow,
+            Flow::Call | Flow::IndirectCall | Flow::UnconditionalBranch | Flow::IndirectBranch
+        ) && links.target(&i).is_some_and(|(_, name)| terminates(name))
+        {
+            continue;
+        }
+        let mut edge = |t, other| dependents.entry(t).or_default().push((ip, other));
+        match flow {
+            Flow::Call => {
+                edge(to, Some(next));
+                edge(next, Some(to));
+            }
+            Flow::Next | Flow::IndirectCall => edge(next, None),
+            Flow::UnconditionalBranch => edge(to, None),
+            Flow::ConditionalBranch => {
+                edge(to, None);
+                edge(next, None);
+            }
+            _ => work.push_back(ip),
+        }
+    }
+    work.extend(dependents.keys().filter(|ip| !sites.contains(ip)).copied());
+    let mut returning = BTreeSet::new();
+    while let Some(ip) = work.pop_front() {
+        if !returning.insert(ip) {
+            continue;
+        }
+        for &(pred, other) in dependents.get(&ip).into_iter().flatten() {
+            if other.is_none_or(|addr| returning.contains(&addr)) {
+                work.push_back(pred);
+            }
+        }
+    }
+    sites.retain(|ip| !returning.contains(ip));
+    sites
+}
+
 // Follow local branches across cold fragments. An unwind boundary alone
 // does not imply a native call frame. Calls become separate procedures.
 fn lift(
@@ -195,6 +250,7 @@ fn lift(
     ip: u64,
     imports: &mut BTreeMap<u64, String>,
     callbacks: &mut BTreeSet<u64>,
+    terminal: &BTreeSet<u64>,
 ) -> Result<Graph> {
     let mut f = p
         .data
@@ -263,6 +319,9 @@ fn lift(
                 successors.clear();
             }
         }
+        if flow == Flow::Call && terminal.contains(&i.near_branch_target()) {
+            successors.clear();
+        }
         pending.extend(&successors);
         f.code.push(Instruction {
             ip: pc,
@@ -316,6 +375,7 @@ pub fn source(p: &Project) -> Result<String> {
                 || (matches!(s.name(), Ok(".init_array" | ".fini_array")) && s.size() > 8)),
         "Custom initialization or executable TLS requires a loader"
     );
+    let terminal = terminal_sites(p, &links);
     let mut pending = vec![root];
     let mut graphs = BTreeMap::new();
     let mut imports = BTreeMap::new();
@@ -326,7 +386,7 @@ pub fn source(p: &Project) -> Result<String> {
         }
         ensure!(graphs.len() < 256, "Hosted procedure limit");
         let mut taken = BTreeSet::new();
-        let graph = lift(p, &file, &links, ip, &mut imports, &mut taken)
+        let graph = lift(p, &file, &links, ip, &mut imports, &mut taken, &terminal)
             .with_context(|| format!("Procedure {ip:x}"))?;
         pending.extend(taken.difference(&callbacks).copied());
         callbacks.extend(taken);

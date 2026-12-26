@@ -1,0 +1,30 @@
+[[case]]
+name = "no newline"
+args = ["-n", "several", "words"]
+status = 0
+
+[[case]]
+name = "escapes"
+args = ["-e", 'one\ttwo\n\x41\0101']
+status = 0
+
+[[case]]
+name = "terminate early"
+args = ["-e", 'first\csecond']
+status = 0
+
+[[case]]
+name = "POSIX"
+env = {POSIXLY_CORRECT="1"}
+args = ["-e", 'first\nsecond']
+status = 0
+
+[[case]]
+name = "help"
+args = ["--help"]
+status = 0
+
+[[case]]
+name = "version"
+args = ["--version"]
+status = 0

@@ -1,0 +1,9 @@
+[[case]]
+name = "multiple paths"
+args = ["a/b/c", "/", "a/b//", "//tmp/name", "plain"]
+status = 0
+
+[[case]]
+name = "null-delimited"
+args = ["-z", "a/b", "/a/b/c"]
+status = 0

@@ -1,0 +1,9 @@
+[[case]]
+name = "remove suffix"
+args = ["-s", ".txt", "/one/two.txt", "a/b", "a.txt"]
+status = 0
+
+[[case]]
+name = "null-delimited"
+args = ["-az", "/a/b/c/", "//", "abc"]
+status = 0
