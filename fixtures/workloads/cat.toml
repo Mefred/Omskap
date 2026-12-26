@@ -24,3 +24,51 @@ status = 1
 name = "directory error"
 args = ["."]
 status = 1
+
+[[case]]
+name = "long options"
+args = ["--number", "--show-ends", "first", "second"]
+status = 0
+[[case]]
+name = "permutation"
+args = ["first", "-b", "second"]
+status = 0
+[[case]]
+name = "help"
+args = ["--help"]
+status = 0
+[[case]]
+name = "version"
+args = ["--version"]
+status = 0
+
+[[case]]
+name = "binary pipe"
+pipe = true
+stdin_file = "binary"
+status = 0
+
+[[case]]
+name = "streamed control characters"
+pipe = true
+args = ["-A"]
+stdin_file = "binary"
+status = 0
+
+[[case]]
+name = "file between repeated stdin"
+pipe = true
+args = ["-", "first", "-"]
+stdin = "piped input\n"
+status = 0
+
+[[case]]
+name = "CRLF across files"
+args = ["-En", "part1", "part2"]
+files = { part1 = "x\r", part2 = "\ny\r\n" }
+status = 0
+
+[[case]]
+name = "quoted missing file"
+args = ["missing 'file name'"]
+status = 1

@@ -10,6 +10,8 @@ struct Trial {
     name: String,
     args: Vec<String>,
     stdin: String,
+    pipe: bool,
+    stdin_file: Option<String>,
     env: BTreeMap<String, String>,
     files: BTreeMap<String, String>,
     status: Option<i32>,
@@ -75,7 +77,18 @@ fn isolated(executable: &Path, trial: &Trial) -> Result<(Observation, u128)> {
     let input = dir.path().join("in");
     let output = dir.path().join("out");
     let error = dir.path().join("err");
-    fs::write(&input, &trial.stdin)?;
+    let bytes = if let Some(name) = &trial.stdin_file {
+        ensure!(
+            trial.stdin.is_empty()
+                && !name.contains('/')
+                && !matches!(name.as_str(), "" | "." | ".."),
+            "Expected a single input filename"
+        );
+        fs::read(work.join(name))?
+    } else {
+        trial.stdin.as_bytes().to_vec()
+    };
+    ensure!(bytes.len() <= 8 * 1024 * 1024, "Input exceeds 8 MiB");
     let mut cmd = Command::new("timeout");
     cmd.env_clear()
         .env("PATH", "/usr/bin:/bin")
@@ -122,13 +135,50 @@ fn isolated(executable: &Path, trial: &Trial) -> Result<(Observation, u128)> {
     }
     cmd.args(["--", "/app"])
         .args(&trial.args)
-        .stdin(fs::File::open(input)?)
-        .stdout(fs::File::create(&output)?)
         .stderr(fs::File::create(&error)?);
+    if trial.pipe {
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+    } else {
+        fs::write(&input, &bytes)?;
+        cmd.stdin(fs::File::open(input)?)
+            .stdout(fs::File::create(&output)?);
+    }
     let start = Instant::now();
-    let status = cmd
-        .status()
-        .context("Install GNU timeout, prlimit and bubblewrap")?;
+    let (status, stdout) = if trial.pipe {
+        use std::io::{ErrorKind, Read, Write};
+        let mut child = cmd.spawn().context("Start isolated pipe trial")?;
+        let mut reader = child.stdout.take().context("Missing output pipe")?;
+        let mut writer = child.stdin.take().context("Missing input pipe")?;
+        // Drain concurrently so payloads larger than both pipe buffers
+        // cannot deadlock. RLIMIT_FSIZE only limits regular files.
+        let (read, written) = std::thread::scope(|scope| {
+            let send = scope.spawn(move || writer.write_all(&bytes));
+            let mut out = Vec::new();
+            let result = reader
+                .by_ref()
+                .take(8388609)
+                .read_to_end(&mut out)
+                .map(|_| out);
+            drop(reader);
+            (result, send.join())
+        });
+        let status = child.wait()?;
+        if let Err(e) = written.map_err(|_| anyhow::anyhow!("Pipe writer failed"))?
+            && e.kind() != ErrorKind::BrokenPipe
+        {
+            return Err(e.into());
+        }
+        let out = read?;
+        ensure!(out.len() <= 8388608, "Output exceeds 8 MiB");
+        (status, Some(out))
+    } else {
+        (
+            cmd.status()
+                .context("Install GNU timeout, prlimit and bubblewrap")?,
+            None,
+        )
+    };
     let elapsed = start.elapsed().as_micros();
     let stderr = fs::read(error)?;
     let status = status.code().context("Process terminated by signal")?;
@@ -163,7 +213,10 @@ fn isolated(executable: &Path, trial: &Trial) -> Result<(Observation, u128)> {
     Ok((
         Observation {
             status,
-            stdout: fs::read(output)?,
+            stdout: match stdout {
+                Some(out) => out,
+                None => fs::read(output)?,
+            },
             stderr,
             files,
         },
@@ -367,7 +420,7 @@ mod tests {
         let config = p.dir.join("cases.toml");
         fs::write(&config, include_str!("../../fixtures/workloads/cat.toml"))?;
         let report = optimize(&mut p, |_| true)?;
-        assert!(report.contains("13 isolated cases passed"));
+        assert!(report.contains("22 isolated cases passed"));
         let path = p.dir.join("bolt-native");
         let before = fs::read(&path)?;
         fs::write(config, "[[case]]\nname='invalid expectation'\nstatus=77\n")?;

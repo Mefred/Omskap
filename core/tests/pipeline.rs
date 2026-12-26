@@ -1572,3 +1572,32 @@ fn rescan_refreshes_legacy_indirect_sites_once() -> Result<()> {
     p.discover(|_, _| true)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Debian GNU cat 9.7, Linux user namespaces and bubblewrap"]
+fn hosted_app_auto_statically_rebuilds_gnu_cat() -> Result<()> {
+    use object::Object;
+    let dir = tempfile::tempdir()?;
+    let mut p = Project::create(dir.path().join("app"), std::path::Path::new("/bin/cat"))?;
+    p.discover(|_, _| true)?;
+    fs::write(
+        p.dir.join("cases.toml"),
+        include_str!("../../fixtures/workloads/cat.toml"),
+    )?;
+    let report = omskap_core::application::automatic(&mut p, |_| true)?;
+    assert!(
+        report.starts_with("hosted-") && report.contains("22 isolated cases passed"),
+        "{report}"
+    );
+    assert!(report.contains("binary pipe • exit 0 • 262144 out"));
+    let path = p
+        .dir
+        .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+    let bytes = fs::read(&path)?;
+    let file = object::File::parse(&*bytes)?;
+    assert!(
+        file.section_by_name(".interp").is_none() && file.section_by_name(".dynamic").is_none()
+    );
+    assert!(!p.dir.join("bolt-native").exists());
+    Ok(())
+}
