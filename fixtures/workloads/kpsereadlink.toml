@@ -1,0 +1,20 @@
+[[case]]
+name = "relative symlink"
+args = ["/lib"]
+status = 0
+[[case]]
+name = "second symlink"
+args = ["/lib64"]
+status = 0
+[[case]]
+name = "regular file"
+args = ["second"]
+status = 1
+[[case]]
+name = "help"
+args = ["--help"]
+status = 0
+[[case]]
+name = "version"
+args = ["--version"]
+status = 0

@@ -1,0 +1,15 @@
+[[case]]
+name = "threshold"
+args = ["0x3200"]
+stdin = "STARTFONT 2.1\nFONT -misc-test\nCHARS 2\nSTARTCHAR A\nENCODING 65\nENDCHAR\nSTARTCHAR B\nENCODING 14000\nENDCHAR\nENDFONT\n"
+status = 0
+[[case]]
+name = "wide"
+args = ["-w", "65535"]
+stdin = "STARTFONT 2.1\nCHARS 1\nSTARTCHAR C\nENCODING 20000\nENDCHAR\nENDFONT\n"
+status = 0
+[[case]]
+name = "decimal"
+args = ["128"]
+stdin = "ENCODING 127\nENCODING 128\nENCODING 129\n"
+status = 0

@@ -1,0 +1,24 @@
+[[case]]
+name = "readable"
+args = ["-r", "first"]
+status = 0
+[[case]]
+name = "read and write"
+args = ["-rw", "second"]
+status = 0
+[[case]]
+name = "missing"
+args = ["-r", "absent"]
+status = 1
+[[case]]
+name = "executable"
+args = ["-x", "/app"]
+status = 0
+[[case]]
+name = "help"
+args = ["--help"]
+status = 0
+[[case]]
+name = "version"
+args = ["--version"]
+status = 0

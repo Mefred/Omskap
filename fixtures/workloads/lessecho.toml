@@ -1,0 +1,19 @@
+[[case]]
+name = "all quoted"
+args = ["-a", "two words", "quoted"]
+status = 0
+[[case]]
+name = "metacharacters"
+args = ["-m*", "-e!", "ab*cd", "ef"]
+status = 0
+[[case]]
+name = "custom quotes"
+args = ["-o[", "-c]", "-a", "hello", "world"]
+status = 0
+[[case]]
+name = "literal dash"
+args = ["--", "-a"]
+status = 0
+[[case]]
+name = "invalid option"
+args = ["-z"]

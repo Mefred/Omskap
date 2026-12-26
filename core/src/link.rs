@@ -8,6 +8,7 @@ pub(crate) struct Links {
     pub slots: BTreeMap<u64, String>,
     pub stubs: BTreeMap<u64, String>,
     pub relative: BTreeMap<u64, u64>,
+    pub streams: BTreeMap<u64, String>,
     pub other: BTreeMap<u64, u32>,
 }
 impl Links {
@@ -19,6 +20,21 @@ impl Links {
                     continue;
                 };
                 match r_type {
+                    elf::R_X86_64_COPY => {
+                        if let RelocationTarget::Symbol(index) = r.target() {
+                            let sym = file
+                                .dynamic_symbol_table()
+                                .context("Missing copy symbol")?
+                                .symbol_by_index(index)?;
+                            if sym.size() == 8
+                                && matches!(sym.name()?, "stdin" | "stdout" | "stderr")
+                            {
+                                links.streams.insert(address, sym.name()?.into());
+                                continue;
+                            }
+                        }
+                        links.other.insert(address, r_type);
+                    }
                     elf::R_X86_64_RELATIVE => {
                         links.relative.insert(address, r.addend() as u64);
                     }
@@ -162,6 +178,9 @@ pub fn report(p: &Project) -> Result<String> {
             "unbound"
         };
         report += &format!("{addr:x}  {name}  {support}\n");
+    }
+    for (addr, name) in links.streams {
+        report += &format!("{addr:x}  {name}  stream copy\n");
     }
     for (addr, kind) in links.other {
         report += &format!("{addr:x}  relocation {kind}  unbound\n");

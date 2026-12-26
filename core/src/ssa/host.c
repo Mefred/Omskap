@@ -72,6 +72,8 @@ static U append(const char *text){
 static void init_state(U *s,const U *a){
     s[8]=a[0];s[7]=a[1];s[3]=a[2];s[5]=STACK+65528;s[22]=TLS;
 }
+#include <ctype.h>
+static void bind_streams(void);
 static U invoke(U *s,unsigned service){
     U a=s[8],b=s[7],c=s[3],result=0;
     errno=(int)load(TLS+128,4);
@@ -118,6 +120,45 @@ static U invoke(U *s,unsigned service){
         break;
     }
     case 25: result=resize_block(a,b,c,0);break;
+    case 26: result=(uint32_t)formatted(s,stdout,0);break;
+    case 27: result=(uint32_t)formatted(s,stdout,1);break;
+    case 28: result=(uint32_t)formatted(s,stream(a),1);break;
+    case 29: result=(uint32_t)formatted(s,stream(a),2);break;
+    case 30: result=fwrite(range(a,extent(b,c),0),b,c,stream(s[2]));break;
+    case 31: result=fread(range(a,extent(b,c),1),b,c,stream(s[2]));break;
+    case 32: result=(uint32_t)fputs(string_at(a),stream(b));break;
+    case 33: result=fgets((char*)range(a,(uint32_t)b,1),(int)b,stream(c))?a:0;break;
+    case 34: result=feof(stream(a));break;
+    case 35: result=ferror(stream(a));break;
+    case 36: result=(uint32_t)fflush(a?stream(a):NULL);break;
+    case 37: result=open_stream(a,b);break;
+    case 38: result=(uint32_t)fclose(stream(a));streams[a-STREAM_BASE]=NULL;break;
+    case 39: result=(uint32_t)fileno(stream(a));break;
+    case 40: result=(uint32_t)fputc((int)a,stream(b));break;
+    case 41: result=(uint32_t)fgetc(stream(a));break;
+    case 42: result=(uint32_t)access(string_at(a),(int)b);break;
+    case 43: result=(U)readlink(string_at(a),(char*)range(b,c,1),c);break;
+    case 44: case 45: {
+        const char *str=string_at(a);
+        const char *found=service==44?strchr(str,(int)b):strrchr(str,(int)b);
+        if(found)result=a+(found-str);
+        break;
+    }
+    case 46: {
+        const char *str=string_at(b);
+        U n=strlen(str)+1;
+        memcpy(range(a,n,1),str,n);
+        result=a;
+        break;
+    }
+    case 47: case 48: {
+        const char *str=string_at(a);
+        char *end=NULL;
+        result=service==47?(U)strtol(str,&end,(int)c):strtoul(str,&end,(int)c);
+        if(b && end)store(b,a+(end-str),8);
+        break;
+    }
+    case 49: result=TLS+160;break;
     default: abort();
     }
     store(TLS+128,(unsigned)errno,4);
@@ -136,6 +177,10 @@ int main(int argc,char **argv,char **envp){
     for(U i=0;i<n;i++)store(saved_env+8*i,append(envp[i]),8);
     if(getrandom(tls_area+40,8,0)!=8)abort();
     tls_area[40]=0;
+    streams[0]=stdin;streams[1]=stdout;streams[2]=stderr;
+    bind_streams();
+    store(TLS+160,TLS+512,8);
+    memcpy(tls_area+256,*__ctype_b_loc()-128,384*sizeof(unsigned short));
     store(STACK+65528,STOP,8);
     copies_left=50000000;
     U args[6]={(U)argc,ARGS,saved_env};

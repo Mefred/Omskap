@@ -82,7 +82,12 @@ impl Graph {
                     state.clear();
                     vec![resume]
                 }
-                Exit::System { .. } | Exit::Return(_) | Exit::Indirect(_) => vec![],
+                Exit::Indirect(_) => b
+                    .jump_site
+                    .as_ref()
+                    .map(|(_, targets)| targets.clone())
+                    .unwrap_or_default(),
+                Exit::System { .. } | Exit::Return(_) => vec![],
             };
             result.insert(ip, vals);
             for next in edges {

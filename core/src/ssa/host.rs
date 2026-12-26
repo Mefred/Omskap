@@ -37,11 +37,46 @@ pub(crate) fn adapter(name: &str) -> Option<u8> {
         "free" => 23,
         "strdup" => 24,
         "reallocarray" => 25,
+        "printf" => 26,
+        "__printf_chk" => 27,
+        "fprintf" => 28,
+        "__fprintf_chk" => 29,
+        "fwrite" => 30,
+        "fread" => 31,
+        "fputs" => 32,
+        "fgets" => 33,
+        "feof" => 34,
+        "ferror" => 35,
+        "fflush" => 36,
+        "fopen" | "fopen64" => 37,
+        "fclose" => 38,
+        "fileno" => 39,
+        "fputc" | "putc" => 40,
+        "fgetc" | "getc" => 41,
+        "access" => 42,
+        "readlink" => 43,
+        "strchr" | "index" => 44,
+        "strrchr" | "rindex" => 45,
+        "strcpy" => 46,
+        "strtol" => 47,
+        "strtoul" => 48,
+        "__ctype_b_loc" => 49,
         _ => return None,
     })
 }
 
 fn memory(text: &mut String, file: &object::File<'_>, links: &Links) -> Result<()> {
+    text.push_str("static void bind_streams(void){\n");
+    for (&addr, name) in &links.streams {
+        let id = match name.as_str() {
+            "stdin" => 0,
+            "stdout" => 1,
+            "stderr" => 2,
+            _ => bail!("Unknown stream"),
+        };
+        writeln!(text, "store({addr},STREAM_BASE+{id},8);")?;
+    }
+    text.push_str("}\n");
     let mut total = 0;
     let mut rw = String::from("static unsigned char *host_region(U a,U n){\n");
     let mut ro = String::from("static const unsigned char *readonly(U a,U n){\n");
@@ -249,8 +284,9 @@ pub fn source(p: &Project) -> Result<String> {
         graphs.insert(ip, graph);
     }
     let mut text = format!(
-        "#define HOSTED 1\n#define PROCESS 0\n{}\n{}\n",
+        "#define HOSTED 1\n#define PROCESS 0\n{}\n{}\n{}\n",
         include_str!("runtime.c"),
+        include_str!("stdio.c"),
         include_str!("host.c")
     );
     memory(&mut text, &file, &links)?;

@@ -1417,3 +1417,74 @@ fn hosted_app_relocated_callbacks_in_a_loop() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Linux user namespaces and bubblewrap"]
+fn hosted_app_stdio_writes_and_variadic_stack_slots() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("stdio");
+    for flags in [["-O2", "-D_FORTIFY_SOURCE=2"], ["-O0", "-fno-builtin"]] {
+        assert!(
+            Command::new("gcc")
+                .args(flags)
+                .args([
+                    "-s",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/stdio.c"),
+                    "-o"
+                ])
+                .arg(&input)
+                .status()?
+                .success()
+        );
+        let mut p = Project::create(dir.path().join(flags[0]), &input)?;
+        p.discover(|_, _| true)?;
+        fs::write(
+            p.dir.join("cases.toml"),
+            format!(
+                "[[case]]\nname='precision limit'\nstdin='{}'\nstatus=0\n",
+                "Z".repeat(512)
+            ),
+        )?;
+        let report = omskap_core::ssa::host::rebuild(&mut p, |_| true)?;
+        assert!(report.contains("9 isolated cases passed"), "{report}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Debian 13 lessecho, texlive-binaries, xfonts-utils, bubblewrap and Linux namespaces"]
+fn hosted_app_installed_stripped_utilities() -> Result<()> {
+    use object::Object;
+    for (name, count) in [
+        ("lessecho", 13),
+        ("kpseaccess", 14),
+        ("kpsereadlink", 13),
+        ("bdftruncate", 11),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let input = std::path::Path::new("/usr/bin").join(name);
+        let mut p = Project::create(dir.path().join("app"), &input)?;
+        p.discover(|_, _| true)?;
+        fs::copy(
+            format!(
+                "{}/../fixtures/workloads/{name}.toml",
+                env!("CARGO_MANIFEST_DIR")
+            ),
+            p.dir.join("cases.toml"),
+        )?;
+        let report = omskap_core::ssa::host::rebuild(&mut p, |_| true)?;
+        assert!(
+            report.contains(&format!("{count} isolated cases passed")),
+            "{name}: {report}"
+        );
+        let bytes = fs::read(
+            p.dir
+                .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap()),
+        )?;
+        let file = object::File::parse(&*bytes)?;
+        assert!(
+            file.section_by_name(".interp").is_none() && file.section_by_name(".dynamic").is_none()
+        );
+    }
+    Ok(())
+}

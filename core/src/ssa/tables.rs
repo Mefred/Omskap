@@ -58,7 +58,7 @@ fn read(data: &Tables<'_>, address: u64, width: u8) -> Option<u64> {
     Some(u64::from_le_bytes(word))
 }
 
-const LIMIT: usize = 64;
+const LIMIT: usize = 256;
 type Set = Option<Vec<u64>>;
 fn bounded(mut set: Vec<u64>) -> Set {
     set.sort_unstable();
