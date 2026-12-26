@@ -1,0 +1,26 @@
+[[case]]
+name = "number nonempty lines"
+args = ["-b", "lines"]
+files = { lines = "a\n\nb\n" }
+status = 0
+
+[[case]]
+name = "squeeze and mark"
+args = ["-sET", "-"]
+stdin = "a\tb\n\n\n\nend"
+status = 0
+
+[[case]]
+name = "nonprinting bytes"
+args = ["-A", "binary"]
+status = 0
+
+[[case]]
+name = "unknown option"
+args = ["--no-such-flag"]
+status = 1
+
+[[case]]
+name = "directory error"
+args = ["."]
+status = 1

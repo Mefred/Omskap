@@ -3,7 +3,7 @@ use omskap_core::*;
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().context(
-        "ssa-rebuild DIR | coverage DIR | profile DIR meteor/generic/host | ai-plan/ai-graph DIR HEX LIMIT | new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | trace/ssa-export/ssa-reference/ssa-c DIR HEX [ARGS : WORDS] | show/ssa/cfg/source/validate/export/ai DIR HEX",
+        "bolt DIR | ssa-rebuild DIR | coverage DIR | profile DIR meteor/generic/host | ai-plan/ai-graph DIR HEX LIMIT | new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | trace/ssa-export/ssa-reference/ssa-c DIR HEX [ARGS : WORDS] | show/ssa/cfg/source/validate/export/ai DIR HEX",
     )?;
     let dir = args.next().context("Missing project directory")?.into();
     let mut p = if cmd == "new" {
@@ -14,6 +14,16 @@ fn main() -> Result<()> {
     } else {
         Project::open(dir)?
     };
+    if cmd == "bolt" {
+        println!(
+            "{}",
+            application::optimize(&mut p, |line| {
+                eprintln!("{line}");
+                true
+            })?
+        );
+        return Ok(());
+    }
     if cmd == "ssa-rebuild" {
         println!("{}", ssa::backend::rebuild(&mut p)?);
         return Ok(());

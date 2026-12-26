@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 pub mod ai;
+pub mod application;
 pub mod cfg;
 pub mod leaf;
 pub mod native;

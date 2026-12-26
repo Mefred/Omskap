@@ -190,6 +190,18 @@ impl Desk {
                                 p.save()?;
                                 msg = "Saved".into()
                             }
+                            "BOLT" => {
+                                let report = match omskap_core::application::optimize(p, |line| {
+                                    let _ = tx.send(Event::Progress(line));
+                                    control.load(Relaxed) != 2
+                                }) {
+                                    Ok(report) => report,
+                                    Err(e) if e.is::<native::Rejected>() => e.to_string(),
+                                    Err(e) => return Err(e),
+                                };
+                                msg = report.lines().next().unwrap_or_default().to_string();
+                                let _ = tx.send(Event::Detail(addr, report));
+                            }
                             "SSA program" | "Rebuild program" | "Export" | "Validate" => {
                                 let (result, success) = match action {
                                     "SSA program" => (
@@ -656,7 +668,7 @@ impl Render for Desk {
                 .child(button("Trace", cx))
                 .when(c.format == "Elf", |r| r.child(button("SSA export", cx)))
                 .when(entry && c.format == "Elf", |r| {
-                    r.child(button("SSA program", cx))
+                    r.child(button("SSA program", cx)).child(button("BOLT", cx))
                 })
                 .child(caption(format!("BLOCKS   {}", blocks.len())))
                 .child(block_link("All".into(), None, cx));
@@ -800,6 +812,7 @@ impl Render for Desk {
             )
             .child(caption(
                 native::last_report(p, self.selected)
+                    .and_then(|s| s.lines().next())
                     .unwrap_or("No recorded validation for this function and profile")
                     .to_owned(),
             ))
