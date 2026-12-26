@@ -345,6 +345,7 @@ fn compare(
         fs::rename(cwd.join("runner"), cwd.join("candidate"))?;
         compile(p, cwd, reference_source(p, root)?)?;
         verify(cwd, &reference, &cases).context("Dispatch reference")?;
+        fs::rename(cwd.join("runner"), cwd.join("reference"))?;
         fs::rename(cwd.join("candidate"), cwd.join("runner"))?;
     }
     verify(cwd, &reference, &cases)?;
@@ -353,14 +354,37 @@ fn compare(
     } else {
         "dispatcher fallback"
     };
+    let timing = if direct {
+        match (timed(cwd, "./reference"), timed(cwd, "./runner")) {
+            (Ok(old), Ok(new)) => format!(" • dispatch {old} ns → direct {new} ns"),
+            _ => " • timing unavailable".into(),
+        }
+    } else {
+        String::new()
+    };
     let name = format!("ssa-{root:x}-{suffix}");
     Ok((
         name.clone(),
         format!(
-            "{name} passed {} Unicorn cases • {mode} • RAX + 256 bytes",
+            "{name} passed {} Unicorn cases • {mode} • RAX + 256 bytes{timing}",
             cases.len()
         ),
     ))
+}
+fn timed(cwd: &std::path::Path, program: &str) -> Result<u64> {
+    let out = Command::new("timeout")
+        .args(["4", program, "--bench"])
+        .stdin(fs::File::open(cwd.join("cases"))?)
+        .current_dir(cwd)
+        .output()?;
+    ensure!(out.status.success(), "Benchmark failed");
+    let mut samples = String::from_utf8(out.stdout)?
+        .lines()
+        .map(str::parse)
+        .collect::<Result<Vec<u64>, _>>()?;
+    ensure!(samples.len() == 7, "Incomplete benchmark");
+    samples.sort_unstable();
+    Ok(samples[3])
 }
 fn verify(cwd: &std::path::Path, reference: &probe::Trace, cases: &[Case]) -> Result<()> {
     let out = Command::new("timeout")
@@ -404,8 +428,13 @@ pub(super) fn compile(p: &Project, cwd: &std::path::Path, code: String) -> Resul
     fs::write(cwd.join("unit.c"), code)?;
     let (tune, profile) = native::tuning(&p.config.cpu)?;
     let level = if p.config.optimize { "-O3" } else { "-O0" };
-    let out = Command::new("timeout")
-        .args(["60", "cc", "-static", level, tune, "unit.c", "-o", "runner"])
+    let mut command = Command::new("timeout");
+    command.args(["60", "cc", "-static", level, tune]);
+    if p.config.optimize {
+        command.arg("-flto");
+    }
+    let out = command
+        .args(["unit.c", "-o", "runner"])
         .current_dir(cwd)
         .output()?;
     ensure!(

@@ -261,7 +261,31 @@ pub(crate) fn compare(
 
 /// LLVM BOLT rewrites eligible machine functions in place, preserving the
 /// ELF loader contract. Require evidence of actual machine code changes.
-pub fn optimize(p: &mut Project, mut progress: impl FnMut(String) -> bool) -> Result<String> {
+pub fn optimize(p: &mut Project, progress: impl FnMut(String) -> bool) -> Result<String> {
+    rewrite(p, progress, "")
+}
+
+/// Only fall back during translation. A failed comparison or cancellation
+/// must never publish a different implementation behind the user's back.
+pub fn automatic(p: &mut Project, mut progress: impl FnMut(String) -> bool) -> Result<String> {
+    ensure!(
+        progress("Resolving hosted main and dependencies".into()),
+        "Canceled"
+    );
+    match ssa::host::source(p) {
+        Ok(code) => ssa::host::publish(p, code, progress),
+        Err(e) => {
+            let reason = format!("Hosted translation unavailable • {e:#}");
+            ensure!(progress(reason.clone()), "Canceled");
+            rewrite(p, progress, &format!("\n{reason}"))
+        }
+    }
+}
+fn rewrite(
+    p: &mut Project,
+    mut progress: impl FnMut(String) -> bool,
+    reason: &str,
+) -> Result<String> {
     ensure!(
         p.config.format == "Elf" && p.config.target == "Linux x86-64",
         "Requires Linux ELF"
@@ -323,8 +347,11 @@ pub fn optimize(p: &mut Project, mut progress: impl FnMut(String) -> bool) -> Re
         .join("\n");
     let name = if profiled { "bolt-pgo" } else { "bolt-native" };
     let (artifact, report) = match compare(p, dir.path(), &mut progress) {
-        Ok(results) => (Some(name.into()), format!("{name} • {results}{summary}")),
-        Err(e) => (None, format!("BOLT rejected • {e:#}")),
+        Ok(results) => (
+            Some(name.into()),
+            format!("{name} • {results}{summary}{reason}"),
+        ),
+        Err(e) => (None, format!("BOLT rejected • {e:#}{reason}")),
     };
     native::record_run(p, root, dir.path(), artifact, report)
 }

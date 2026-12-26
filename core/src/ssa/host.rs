@@ -263,6 +263,13 @@ pub fn rebuild(p: &mut Project, mut update: impl FnMut(String) -> bool) -> Resul
         "Canceled"
     );
     let code = source(p)?;
+    publish(p, code, update)
+}
+pub(crate) fn publish(
+    p: &mut Project,
+    code: String,
+    mut update: impl FnMut(String) -> bool,
+) -> Result<String> {
     let dir = tempfile::tempdir()?;
     application::snapshot(p, dir.path())?;
     ensure!(

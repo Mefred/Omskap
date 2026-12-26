@@ -117,12 +117,40 @@ static U parse(const char *s) {
     if(errno || !*s || *end || *s=='-') exit(2);
     return value;
 }
+#include <time.h>
+static U now_ns(void){
+    struct timespec t;
+    if(clock_gettime(CLOCK_MONOTONIC,&t))abort();
+    return (U)t.tv_sec*1000000000+t.tv_nsec;
+}
+// Time only the recovered computation. Reset memory outside each interval.
+static void bench(U args[6]){
+    uint32_t initial[64];
+    memcpy(initial,words,sizeof words);
+    volatile U checksum=0;
+    for(int round=0;round<8;round++){
+        U total=0;
+        for(int i=0;i<512;i++){
+            copies_left=50000;
+            memset(stack_bytes,0,sizeof stack_bytes);
+            store(STACK+65528,STOP,8);
+            memcpy(words,initial,sizeof words);
+            U start=now_ns();
+            U result=recovered(args);
+            checksum+=result+words[i&63];
+            total+=now_ns()-start;
+        }
+        if(round)printf("%" PRIu64 "\n",total/512);
+    }
+}
 int main(int argc,char **argv) {
     U args[6]={0};
-    if(argc==2 && !strcmp(argv[1],"--batch")){
+    int measure=argc==2 && !strcmp(argv[1],"--bench");
+    if(measure || (argc==2 && !strcmp(argv[1],"--batch"))){
         while(scanf("%" SCNu64,&args[0])==1) {
             for(int i=1;i<6;i++) if(scanf("%" SCNu64,&args[i])!=1) return 2;
             for(int i=0;i<64;i++) if(scanf("%u",&words[i])!=1) return 2;
+            if(measure){ bench(args); return 0; }
             run(args,64);
         }
         return 0;

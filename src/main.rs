@@ -212,12 +212,14 @@ impl Desk {
                                 msg = report.lines().next().unwrap_or_default().to_owned();
                                 let _ = tx.send(Event::Detail(addr, report));
                             }
-                            "Hosted" | "BOLT" => {
+                            "Auto build" | "Hosted" | "BOLT" => {
                                 let mut progress = |line| {
                                     let _ = tx.send(Event::Progress(line));
                                     control.load(Relaxed) != 2
                                 };
-                                let result = if action == "Hosted" {
+                                let result = if action == "Auto build" {
+                                    omskap_core::application::automatic(p, &mut progress)
+                                } else if action == "Hosted" {
                                     omskap_core::ssa::host::rebuild(p, &mut progress)
                                 } else {
                                     omskap_core::application::optimize(p, &mut progress)
@@ -700,6 +702,7 @@ impl Render for Desk {
                 .when(c.format == "Elf", |r| r.child(button("SSA export", cx)))
                 .when(entry && c.format == "Elf", |r| {
                     r.child(button("SSA program", cx))
+                        .child(button("Auto build", cx))
                         .child(button("Hosted", cx))
                         .child(button("BOLT", cx))
                 })
