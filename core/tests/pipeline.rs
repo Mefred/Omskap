@@ -1695,3 +1695,65 @@ fn hosted_app_coreutils_regression_matrix() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn ssa_liveness_eliminates_overwritten_values_across_loop_backedges() -> Result<()> {
+    use omskap_core::ssa::{Block, Exit, Graph, Op, Value};
+    use std::collections::BTreeMap;
+    let block = |address, ops: Vec<Op>, outputs: &[(u8, usize)], exit| Block {
+        address,
+        values: ops
+            .into_iter()
+            .map(|op| Value { ip: address, op })
+            .collect(),
+        outputs: outputs.iter().copied().collect(),
+        exit,
+        call_candidates: vec![],
+        jump_site: None,
+    };
+    let mut g = Graph {
+        entry: 1,
+        blocks: BTreeMap::from([
+            (
+                1,
+                block(
+                    1,
+                    vec![Op::Const(11), Op::Const(22), Op::Const(33)],
+                    &[(1, 0), (2, 1), (3, 2)],
+                    Exit::Jump(2),
+                ),
+            ),
+            (
+                2,
+                block(
+                    2,
+                    vec![Op::Param(3), Op::Const(4)],
+                    &[(1, 1)],
+                    Exit::Branch {
+                        condition: 0,
+                        taken: 3,
+                        otherwise: 4,
+                    },
+                ),
+            ),
+            (3, block(3, vec![Op::Param(2)], &[(3, 0)], Exit::Jump(2))),
+            (
+                4,
+                block(
+                    4,
+                    vec![Op::Param(1), Op::Const(0)],
+                    &[(2, 1), (3, 1)],
+                    Exit::Return(0),
+                ),
+            ),
+        ]),
+    };
+    assert!(g.simplify() > 0);
+    assert_eq!(
+        g.blocks[&1].outputs.keys().copied().collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert!(g.blocks[&2].outputs.contains_key(&1));
+    assert_eq!(g.simplify(), 0);
+    Ok(())
+}
