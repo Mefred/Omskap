@@ -38,7 +38,7 @@
 - [x] ELF startup main recovery, PLT and GOT bindings, local relative relocations, global memory, environment, errno, stack guard and selected libc adapters. PE library and import inventory is inspection-only.
 - [x] Hosted static rebuild of the stripped stream copier across four GCC configurations. GPUI Auto build smoke-tested on Xvfb with ten comparisons and case results visible.
 - [x] Bounded guest heap translation for malloc, free, calloc, realloc, reallocarray and strdup. Growing-buffer application passed 16 comparisons using malloc, calloc, realloc, strdup and free.
-- [x] Optional LLVM BOLT rewriting with automatic fallback on translation failure. GNU cat passed 13 cases, ls and sort eight each. Bubblewrap comparisons cover status, both streams and regular file contents.
+- [x] Optional LLVM BOLT rewriting with automatic fallback on translation failure. GNU cat passed 22 cases, ls and sort eight each. Bubblewrap comparisons cover status, both streams and regular file contents.
 - [x] Bounded trace exploration with configurable edge saturation, observed jump and call targets and guarded relative jump tables.
 - [x] Selected SSE floating-point operations, packed arithmetic and AVX2 lanes. Hardware differential test covers a stripped application across 20 cases.
 - [x] Typed u32 proposals with isolated compilation, counterexample correction, reviewed version selection, export revalidation and rollback using an offline test provider.
@@ -50,6 +50,12 @@
 - [x] Rotates, carry control, byte swaps, memory bit strings, directional STOS, SSE permutations and packed comparisons. Aligned atomic operations tested against Unicorn in single-threaded code.
 - [x] Streaming SQLite coverage and parallel lifting with deterministic report aggregation. Measured memory and timing on a 4,096-candidate Python snapshot.
 
+- [x] GNU cat rebuilt directly from SSA via Auto build and verified in GPUI. All 22 cases passed including binary pipes, option handling, error recovery and CRLF across file boundaries.
+- [x] Thirteen additional GNU coreutils applications statically rebuilt on Debian 13. See the README for the exact 154-case matrix including cat.
+- [x] Selected glibc option, environment, file metadata, buffered I/O and locale services. Exit and comparison callbacks re-enter translated code through checked destinations.
+- [x] Terminal-call inference and backward state liveness across branches and loops. Generated code retains memory effects and complete state at external boundaries.
+- [x] Workload import and repeated differential benchmarking in GPUI and CLI. Checks include stale suite writes, artifact mutation, persisted reports and per-case timings.
+
 ## Partial
 
 - [ ] UI project management uses Zenity for file, search and model dialogs. New and Open dialog flows need full desktop regression tests. Discovery reports counts while running. Pause/resume/cancel act between functions. No task queue or full log viewer.
@@ -57,12 +63,12 @@
 - [ ] Open loads all function bodies. Reports and drafts share a serialized history row. Full lazy loading, dependency invalidation beyond indirect discovery and crash recovery across SQLite, TOML and artifact publication remain open.
 - [ ] OpenAI Responses API transport implemented. Live credentials and streaming unverified. Per-project model, effort, output limit and optional estimated budget. One GUI operation at a time. No automatic retries or provider-wide limiter. Cancellation waits for stream activity.
 - [ ] Free-form drafts remain review-only. General candidate diffs, validation and rollback beyond pure u32 code remain open. Neighbor summaries are available without a recovered type system.
-- [ ] CPU target toggle and optimization level affect GCC. Meteor Lake uses an approximate tune. Graphics selections are descriptive. No performance guarantee or statistical benchmark suite.
+- [ ] CPU target toggle and optimization level affect GCC. Meteor Lake uses an approximate tune. Graphics selections are descriptive. Wall-clock comparisons include sandbox startup. Resource counters and statistical confidence analysis remain open.
 - [ ] Basic validation covers scalar u32 and four-word buffers. SSA validation compares RAX and 256 bytes under bounded deterministic inputs. Hosted process checks depend on selected workloads and a flat filesystem. No general memory, side-effect or resource comparison.
 - [ ] Runtime probes are bounded function emulation. Full process tracing, dynamic loading, arbitrary indirect jumps and path-directed input generation remain open.
 - [ ] SSA handles selected integer and vector operations. Missing forms, multithreading, unaligned atomics, undefined flags, stack unwinding, ABI recovery, custom TLS and general memory mappings limit compilation.
-- [ ] Additional relocations, unresolved imports, raw system calls and full SSA reconstruction of the installed GNU utilities. BOLT preserves parts of the input and its runtime.
-- [ ] BOLT profile input is wired but untested. Profile collection and repeatable application performance analysis remain open.
+- [ ] Additional relocations, unresolved imports, raw system calls and full SSA reconstruction of larger utilities such as ls and sort. BOLT preserves parts of the input and its runtime.
+- [ ] BOLT profile input is wired but untested. Profile collection and compiler-guided tuning remain open.
 
 ## Unimplemented
 

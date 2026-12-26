@@ -25,28 +25,62 @@ tool=target/debug/omskap-core
 work=$(mktemp -d)
 gcc -O2 -s -fno-plt fixtures/stream.c -o "$work/stream"
 "$tool" new "$work/project" "$work/stream"
-cp fixtures/workloads/stream.toml "$work/project/cases.toml"
+"$tool" cases "$work/project" fixtures/workloads/stream.toml
 "$tool" links "$work/project"
 "$tool" host-c "$work/project" > "$work/recovered.c"
 "$tool" hosted "$work/project"
 "$tool" new "$work/cat" /bin/cat
-cp fixtures/workloads/cat.toml "$work/cat/cases.toml"
+"$tool" cases "$work/cat" fixtures/workloads/cat.toml
 "$tool" auto "$work/cat"
+"$tool" benchmark "$work/cat" 5
 ```
 
 In GPUI use **Links** to review dependencies and select the entry for **Auto build**, **Hosted** or **BOLT**. Auto build tries hosted translation first. When translation fails it reports the blocker and tries BOLT. A failed compilation or behavioral comparison stops publication.
 
-![GPUI showing ten isolated application comparisons after Auto build](docs/application.png)
+![GPUI benchmarking a static GNU cat build on 22 workloads](docs/gnu-cat.png)
 
 **Hosted** finds main through glibc startup, follows direct calls across stripped fragments, binds recognized PLT and RIP-relative GOT calls, and statically links generated SSA code with libc. It needs no original executable at runtime. The bridge translates guest addresses before libc access. It models argc, argv, envp, getenv, errno, a stack guard, read-only open, close, read, write, basic character I/O, memory and string operations. See [the adapter list](core/src/ssa/host.rs). Relative relocations initialize .data, .bss, .rodata and .data.rel.ro. The image limit is 16 MiB with a 64 KiB stack and 1 MiB argument and environment area. Heap slots support malloc, calloc, realloc, reallocarray, free and strdup with bounds checks, up to 65,536 live blocks, 16 MiB per block and 64 MiB total. The hosted path allows 256 translated procedures and 50 million block visits. Arbitrary dynamic binding, custom thread storage, constructors, direct Linux I/O syscalls and unresolved indirect transfers remain unsupported.
 
-**BOLT** or `bolt DIR` optimizes existing ELF machine code and requires a changed text section. It preserves dynamic dependencies and can leave functions untouched. An optional matching `profile.fdata` in the project enables ExtTSP block ordering. Only unprofiled rewriting was exercised locally. GNU cat reached an unbound setlocale call during hosted translation and used this path.
+**BOLT** or `bolt DIR` optimizes existing ELF machine code and requires a changed text section. It preserves dynamic dependencies and can leave functions untouched. An optional matching `profile.fdata` in the project enables ExtTSP block ordering. Only unprofiled rewriting was exercised locally.
 
 **Comparison** runs each executable as /app in a separate Bubblewrap namespace with read-only system libraries, a fresh working directory, cleared environment and C locale. Limits include 8 seconds elapsed, 4 CPU seconds, 512 MiB address space and 8 MiB per file. Each trial compares status, stdout, stderr and final regular file contents in the flat work directory. One trial must succeed. Eight default trials cover empty and nonempty stdin, single and multiple files, file plus stdin, missing inputs, recovery and 256 KiB of binary data. Append up to 128 trials with [[case]] entries in cases.toml using name, args, env, stdin, files and optional expected status. See [cat cases](fixtures/workloads/cat.toml). These checks omit file metadata, external effects and untested paths. Toolchain and project files must be trusted.
 
-### Static builds of installed applications
+### GNU coreutils from SSA
 
-On Debian 13, four stripped system utilities compiled from SSA using **Hosted**. The regression test checks each output for absence of both .interp and .dynamic and compares the original and rebuilt processes. All 51 cases passed. Only the listed builds and workloads were verified. Package upgrades can change both the code and required imports. Timings are median wall times across one run of each case including namespace startup. Two utilities were slower in this run. These numbers do not establish a general speedup.
+The Debian 13 GNU coreutils 9.7 builds below passed **154 isolated comparisons across 14 static rebuilds**. Omskap compiled the reachable SSA and linked Linux libc. It did not embed the input executable. The regression tests check that .interp and .dynamic are absent. They cover the installed versions and selected workloads only. A different distribution or compiler can change the required instructions, imports and startup sequence.
+
+| Program | Input SHA-256 prefix | Cases | Examples |
+| --- | --- | ---: | --- |
+| cat | 8a5c20c3400a | 22 | File concatenation, pipes, line numbering, escape display, CRLF boundaries and errors |
+| echo | 416903b966ea | 14 | Escapes, no newline, POSIX environment, help and version |
+| head | d75b123e441e | 12 | Pipe input, negative byte counts and NUL records |
+| basename | b4f6fa4b123e | 10 | Suffix stripping and NUL delimiters |
+| dirname | 088e052097e3 | 10 | Multiple paths and trailing slashes |
+| printenv | 98e8691f429f | 10 | Custom variables and missing values |
+| cut | f7f5511ede21 | 10 | Reordered field intervals and byte ranges |
+| comm | bf9159463e1c | 10 | Sorted inputs and common lines |
+| fold | b5ea22849776 | 10 | Byte widths and breaking at spaces |
+| expand | e0f08507cff3 | 10 | Explicit tab stops and leading tabs |
+| unexpand | 1e9b51c41b9b | 10 | All spaces and leading spaces |
+| link | 75d8b0595bec | 10 | New directory entries and duplicate names |
+| unlink | 9a4436291a11 | 8 | File removal and errors |
+| true | b381cc8c55ec | 8 | Exit status and empty output |
+
+The default suite uses disposable files. It checks output contents and names, excluding hard-link identity and other metadata. Passing these trials does not establish equivalence for every invocation. The rebuilt executables run with normal process privileges when launched directly. Use Omskap's isolated comparison for tests.
+
+[The Linux runtime](core/src/ssa/libc.c) maps selected glibc services, including getopt and getopt_long, option globals, environ, fstat, descriptor operations, locale queries and translated callbacks for exit handlers and qsort. Terminal-call analysis follows branches and loops to avoid decoding padding after functions that cannot return. Callbacks can enter only generated procedures selected from discovered code addresses. The runtime supports up to 64 exit handlers, 16 nested callbacks and 4,096 arguments for option parsing. It expects the x86-64 glibc ABI. Locale behavior outside the tested C locale, arbitrary FILE internals, custom initialization and arbitrary callback signatures remain unsupported.
+
+### Repeat a comparison
+
+Use **Load cases** at the ELF entry or `omskap-core cases DIR FILE` to validate and replace the project's additional TOML trials. `omskap-core cases DIR` lists the active workload. Set `pipe = true` to connect both standard input and standard output to real pipes. `stdin_file = "binary"` feeds the 256 KiB binary fixture. A trial can instead name another file in its flat work directory. Pipe I/O runs concurrently with bounded output. See [the cat workload](fixtures/workloads/cat.toml).
+
+**Benchmark** repeats every case three times against the last published application for the selected profile. The CLI accepts 1–15 repetitions. A new build records its artifact hash. Benchmarking checks that hash, snapshots the artifact, alternates execution order and compares every repetition before reporting medians. Workload and artifact digests are saved with the report. Rebuild once if an older project has no recorded digest. Each number includes namespace and process startup. For even sample counts, the median averages the middle pair.
+
+On this host the optimized static cat executable shrank from 1,012,896 to 967,888 bytes after cross-block liveness. A five-repetition comparison after that change measured 12,893 µs for the original and 12,436 µs for the rebuild across the 22 case medians. Individual results varied. The 256 KiB pipe took 11,400 vs 9,410 µs, while the same data from a file took 12,595 vs 14,819 µs. These sandbox-inclusive numbers do not establish a general speedup.
+
+### Other installed applications
+
+On Debian 13, four additional stripped system utilities compiled from SSA using **Hosted**. The regression test checks each output for absence of both .interp and .dynamic and compares the original and rebuilt processes. All 51 cases passed. Only the listed builds and workloads were verified. Package upgrades can change both the code and required imports. Timings are median wall times across one run of each case including namespace startup. Two utilities were slower in this run. These numbers do not establish a general speedup.
 
 | Utility | Input SHA-256 prefix | Cases | Original µs | Static µs | Additional behavior exercised |
 | --- | --- | ---: | ---: | ---: | --- |
@@ -69,11 +103,11 @@ done
 
 ![GPUI Auto build reporting 13 passing comparisons for lessecho](docs/lessecho.png)
 
-The [stdio bridge](core/src/ssa/stdio.c) uses opaque file handles, including stdin, stdout and stderr via ELF COPY relocations. It supports up to 61 extra streams, simple read/write/append modes, buffered reads and writes, line input, flushing and error checks. Formatted output reads SysV integer arguments from registers and the guest stack. Supported conversions include decimal, hex, octal, characters, strings and precision-limited strings. Unsupported conversions abort. Guest formats never reach libc as format arguments. Fortified printf entry points use the same restricted formatter. Tests include 512-byte nonterminated strings and compare output file bytes at two compiler settings. Ctype lookup assumes glibc in the C locale.
+The [stdio bridge](core/src/ssa/stdio.c) uses opaque file handles, including stdin, stdout and stderr via ELF COPY relocations. It supports up to 61 extra streams, simple read/write/append modes, buffered reads and writes, line input, flushing and error checks. Read-only glibc stream views expose flag bits and empty buffer cursors for inlined character I/O. Formatted output reads SysV integer arguments from registers, the guest stack or a guest va_list. Supported conversions include decimal, hex, octal, characters, strings and precision-limited strings. Unsupported conversions abort. Guest formats never reach libc as format arguments. Fortified printf entry points use the same restricted formatter. Tests include 512-byte nonterminated strings and compare output file bytes at two compiler settings. Ctype lookup assumes glibc in the C locale.
 
 ### Local measurements
 
-GCC 14 stripped builds of [stream](fixtures/stream.c) passed ten hosted comparisons each at -O0 non-PIE, -O2 with GOT calls, -O2 with stack protection and -Os PIE. [Reverse](fixtures/reverse.c) passed 16 cases with growing heap buffers. [Vectors](fixtures/vectors.c) passed 20 cases on AVX2 hardware. The following BOLT counts come from its own function inventory. Wall times are medians across heterogeneous single-run trials including sandbox startup. The mixed results give no reliable speedup estimate.
+GCC 14 stripped builds of [stream](fixtures/stream.c) passed ten hosted comparisons each at -O0 non-PIE, -O2 with GOT calls, -O2 with stack protection and -Os PIE. [Reverse](fixtures/reverse.c) passed 16 cases with growing heap buffers. [Vectors](fixtures/vectors.c) passed 20 cases on AVX2 hardware. The following earlier BOLT measurements use its own function inventory and the original 13-case cat suite. The current BOLT regression exercises all 22 cases. Wall times are medians across heterogeneous single-run trials including sandbox startup. The mixed results give no reliable speedup estimate.
 
 | Installed utility | BOLT functions rewritten | Cases passed | Original µs | Rewritten µs |
 | --- | ---: | ---: | ---: | ---: |
@@ -109,7 +143,7 @@ Select **SSA** to inspect block arguments, values and exits. **Trace** and **SSA
 
 ### SSA and execution boundaries
 
-- **Lifting** uses iced-x86 for decoding and emits bit-vector operations with local IDs, instruction provenance and explicit memory effects. Edges pass a sparse state tuple, with slot 0 for memory, 1–16 for general registers in x86 encoding order and 17–21 for CF, ZF, SF, OF and PF. Slots 22–23 hold symbolic FS and GS bases, 24–55 hold pairs of 64-bit XMM lanes, 56 holds DF and 57–88 store upper YMM lanes. Blocks split at calls. Loop backedges and joins pass updated values in parallel. The optimized path folds constants, shares pure expressions and drops unused values while preserving ordered reads and writes.
+- **Lifting** uses iced-x86 for decoding and emits bit-vector operations with local IDs, instruction provenance and explicit memory effects. Edges pass a sparse state tuple, with slot 0 for memory, 1–16 for general registers in x86 encoding order and 17–21 for CF, ZF, SF, OF and PF. Slots 22–23 hold symbolic FS and GS bases, 24–55 hold pairs of 64-bit XMM lanes, 56 holds DF and 57–88 store upper YMM lanes. Blocks split at calls. Loop backedges and joins pass updated values in parallel. The optimized path folds constants, shares pure expressions and drops unused values while preserving ordered reads and writes. A backward liveness pass propagates slot dependencies around loops and through both branch arms. It preserves the complete state at calls, returns, unknown transfers and graph boundaries. On the tested cat build it reduced emitted state writes from 6,380 to 4,026 across 42 generated procedures. These counts describe generated C before GCC optimization.
 - **Integer coverage** includes GPR aliases, MOV, MOVZX, MOVSX, MOVSXD, LEA, ADD, ADC, SUB, SBB, INC, DEC, NEG, AND, OR, XOR, NOT, TEST, CMP, MUL, IMUL, DIV, IDIV, SHL, SHR, SAR, CWD, CDQ, CQO, CDQE, ROL, ROR, CLC, STC, CMC, BSWAP, register and memory BT/BTC/BTR/BTS, BSF, BSR, CMOVcc, SETcc, Jcc, JMP, near CALL, plain RET, 64-bit PUSH, register POP, LEAVE, NOP and ENDBR64. Only selected operand forms are supported. Do not rely on architecturally undefined flags. Division checks zero divisors and quotient overflow. FS and GS references can lift but require a thread environment for export. Aligned memory XCHG and selected LOCK forms of CMPXCHG, XADD, ADD, SUB, INC, DEC, AND, OR and XOR lower to sequentially consistent GCC atomic operations. Tests compare single-threaded results, flags and memory with Unicorn. Guest thread scheduling, contention and unaligned atomic access remain unsupported.
 - **Data movement** includes CLD, STD, directional MOVSB/W/D/Q and STOSB/W/D/Q with 64-bit addresses and optional REP, with a separate 50,000-element runner budget. Legacy XMM support includes MOVD/Q, MOVDQA/U, MOVAPS/UPS/APD/UPD, bitwise AND/OR/XOR, PADDQ, PSUBQ, PUNPCKLQDQ/HQDQ and SHUFPD. Aligned memory forms check alignment. Selected VEX moves, logic, VPADDD/Q, VPSUBD/Q, VPMULLD and VZEROUPPER support 128/256-bit data. Legacy PADDD, PSUBD, PMULLD, PSLLDQ, PSRLDQ, PSHUFD, low and high unpack operations and selected legacy and VEX PCMPEQ and PCMPGT forms also lift.
 - **Floating point** includes selected scalar SSE moves, min/max, comparisons, signed integer conversions, precision changes and ADD/SUB/MUL/DIV on single and double values. Packed SSE and AVX arithmetic uses explicit lanes. Generated C disables contraction. MXCSR modes, exception flags and exact NaN payloads remain outside validation.
@@ -131,7 +165,7 @@ Local Linux samples with default discovery limits gave the following results. Ha
 | cat | 8a5c20c3400a | 175 | 174 | 130 |
 | sort | 4bf4f14424fa | 381 | 378 | 253 |
 
-These counts describe the instructions reached by discovery. Even a complete lift can depend on unavailable imports, TLS, process startup or other runtime state. All three utilities still rely on binary rewriting for the application tests.
+These counts describe the instructions reached by discovery. Even a complete lift can depend on unavailable imports, TLS, process startup or other runtime state. GNU cat now passes the hosted tests. The tested ls and sort builds still rely on binary rewriting.
 
 ### Analysis scaling
 
@@ -263,7 +297,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --locked
 cargo test --workspace --locked
-# Full local suite also requires the Debian utilities listed above,
+# Full local suite also requires the Debian 13 utilities listed above,
 # Unicorn, BOLT, Bubblewrap and AVX2 for the hardware comparison
 OMSKAP_PYTHON="$PWD/.venv/bin/python" cargo test --workspace --locked -- --include-ignored
 ```
