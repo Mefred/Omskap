@@ -12,13 +12,13 @@
 #include <wchar.h>
 #include <wctype.h>
 
-static void guest_callback(U,U);
+static U guest_callback(U,U,U,U);
 static struct {U fn,arg;} handlers[64];
 static unsigned handler_count;
 static void run_handlers(void){
     while(handler_count){
         unsigned i=--handler_count;
-        guest_callback(handlers[i].fn,handlers[i].arg);
+        guest_callback(handlers[i].fn,handlers[i].arg,0,STACK+65528);
     }
 }
 
@@ -75,9 +75,37 @@ static U options(U *s,int extended){
     return (uint32_t)result;
 }
 
+// Sort guest addresses rather than exposing libc's temporary copies to
+// guest code. Only the final permutation mutates the source array.
+struct compare_frame { U target,sp; };
+static int compare_guest(const void *left,const void *right,void *ctx){
+    struct compare_frame *frame=ctx;
+    return (int)guest_callback(frame->target,*(const U*)left,*(const U*)right,frame->sp);
+}
+static void sort_guest(U base,U count,U width,U target,U sp){
+    if(count<2)return;
+    if(!width || count>1048576 || sp<STACK+16)abort();
+    U size=extent(count,width);
+    unsigned char *src=range(base,size,1);
+    unsigned char *copy=malloc(size);
+    U *order=malloc(count*sizeof(U));
+    if(!copy || !order)abort();
+    for(U i=0;i<count;i++)order[i]=base+i*width;
+    struct compare_frame frame={target,sp-16};
+    qsort_r(order,count,sizeof(U),compare_guest,&frame);
+    for(U i=0;i<count;i++)memcpy(copy+i*width,src+(order[i]-base),width);
+    memcpy(src,copy,size);
+    free(order);
+    free(copy);
+}
+#if __GLIBC_PREREQ(2,38)
+extern unsigned long long __isoc23_strtoull(const char*,char**,int);
+extern long long __isoc23_strtoll(const char*,char**,int);
+#endif
 static U extended_service(U *s,unsigned service){
     U a=s[8],b=s[7],c=s[3],d=s[2],e=s[9],f=s[10];
     const char *text;
+    U result;
     switch(service){
     case 50: text=setlocale((int)a,b?string_at(b):NULL);break;
     case 51: text=bindtextdomain(string_at(a),b?string_at(b):NULL);break;
@@ -169,6 +197,58 @@ static U extended_service(U *s,unsigned service){
     }
     case 79:return (uint32_t)format_list(stream(a),c,d);
     case 81:abort();
+    case 82:return (uint32_t)fgetc(stream(a));
+    case 83:return (uint32_t)ungetc((int)a,stream(b));
+    case 84:{
+        const char *mode=string_at(b);
+        for(U i=3;i<64;i++)if(!streams[i]){
+            streams[i]=fdopen((int)a,mode);
+            return streams[i]?STREAM_BASE+i*STREAM_STEP:0;
+        }
+        errno=EMFILE;
+        return 0;
+    }
+    case 85:
+        if(c>d)abort();
+        if(c)memcpy(range(a,c,1),range(b,c,0),c);
+        return a;
+    case 86:return strspn(string_at(a),string_at(b));
+    case 87:return (uint32_t)strcoll(string_at(a),string_at(b));
+    case 88:case 89:{
+        if(!c)return 0;
+        unsigned char *buf=range(a,c,0);
+        unsigned char *match=service==88?memchr(buf,(int)b,c):memrchr(buf,(int)b,c);
+        return match?a+(match-buf):0;
+    }
+    case 90:
+        // An unbounded host rawmemchr could escape the guest allocation.
+        for(U i=0;i<16777216;i++)if(load(a+i,1)==(unsigned char)b)return a+i;
+        abort();
+    case 91:case 92:{
+        const char *str=string_at(a);
+        char *end=NULL;
+#if __GLIBC_PREREQ(2,38)
+        result=service==91?__isoc23_strtoull(str,&end,(int)c):(U)__isoc23_strtoll(str,&end,(int)c);
+#else
+        abort();
+#endif
+        if(b && end)store(b,a+(end-str),8);
+        return result;
+    }
+    case 93:
+        sort_guest(a,b,c,d,s[5]);
+        return 0;
+    case 94:return (uint32_t)link(string_at(a),string_at(b));
+    case 95:return (uint32_t)unlink(string_at(a));
+    case 96:return (uint32_t)dup2((int)a,(int)b);
+    case 97:return iswblank((wint_t)a);
+    case 98:{
+        FILE *file=freopen(a?string_at(a):NULL,string_at(b),stream(c));
+        streams[(c-STREAM_BASE)/STREAM_STEP]=file;
+        return file?c:0;
+    }
+    case 99:return TLS+176;
+
     default:abort();
     }
     return text?append(text):0;

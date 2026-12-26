@@ -1,0 +1,11 @@
+[[case]]
+name = "multiple requests and absent name"
+args = ["ALPHA", "BETA", "NO_SUCH_NAME"]
+env = { ALPHA = "one", BETA = "two" }
+status = 1
+
+[[case]]
+name = "NUL delimiter"
+args = ["-0", "WORDS"]
+env = { WORDS = "A B C" }
+status = 0

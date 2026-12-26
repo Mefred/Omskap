@@ -1,0 +1,11 @@
+[[case]]
+name = "all spaces"
+args = ["-a", "-t", "4"]
+stdin = "    1   2\n3       4\n"
+status = 0
+
+[[case]]
+name = "initial only"
+args = ["--first-only"]
+stdin = "        1        2\n"
+status = 0

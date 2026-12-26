@@ -1,0 +1,22 @@
+[[case]]
+name = "last three bytes excluded"
+args = ["--bytes=-3"]
+stdin = "1234567890"
+status = 0
+
+[[case]]
+name = "pipe line limit"
+args = ["-n", "2"]
+stdin = "zero\none\ntwo\n"
+pipe = true
+status = 0
+
+[[case]]
+name = "NUL records"
+args = ["-z", "-n1", "binary"]
+status = 0
+
+[[case]]
+name = "invalid number"
+args = ["--lines=bad"]
+status = 1

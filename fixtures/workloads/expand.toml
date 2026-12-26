@@ -1,0 +1,12 @@
+[[case]]
+name = "tab stops"
+args = ["-t", "3,7"]
+stdin = "\t1\t2\n3\t4\n"
+pipe = true
+status = 0
+
+[[case]]
+name = "initial only"
+args = ["-i"]
+stdin = "\t1\t2\n"
+status = 0

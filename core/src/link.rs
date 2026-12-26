@@ -37,6 +37,8 @@ impl Links {
                                         | "__progname_full"
                                         | "program_invocation_name"
                                         | "program_invocation_short_name"
+                                        | "__environ"
+                                        | "environ"
                                         | "optarg"
                                 ) | (4, "optind" | "opterr" | "optopt")
                             ) {

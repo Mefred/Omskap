@@ -1,0 +1,9 @@
+[[case]]
+name = "create output"
+args = ["first", "copy"]
+status = 0
+
+[[case]]
+name = "duplicate"
+args = ["first", "second"]
+status = 1

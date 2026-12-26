@@ -1,0 +1,12 @@
+[[case]]
+name = "fold at spaces"
+args = ["-sw", "6"]
+stdin = "abc defg hij\n"
+status = 0
+
+[[case]]
+name = "count bytes"
+args = ["-b", "--width=4"]
+stdin = "a\tb\tcdefg"
+pipe = true
+status = 0

@@ -1,0 +1,10 @@
+[[case]]
+name = "reordered field intervals"
+args = ["-d:", "-f4,2,1", "--output-delimiter=,"]
+stdin = "a:b:c:d\nx:y:z:w\n"
+status = 0
+
+[[case]]
+name = "byte ranges"
+args = ["-b3-5,1,8-", "first"]
+status = 0

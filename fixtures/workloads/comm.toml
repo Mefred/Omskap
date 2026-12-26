@@ -1,0 +1,10 @@
+[[case]]
+name = "sorted files"
+args = ["left","right"]
+files = {left="a\nb\ne\n",right="a\nc\nd\n"}
+status = 0
+
+[[case]]
+name = "common lines"
+args = ["-12", "first","first"]
+status = 0

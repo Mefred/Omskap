@@ -96,6 +96,24 @@ pub(crate) fn adapter(name: &str) -> Option<u8> {
         "__vfprintf_chk" => 79,
         "getopt" => 80,
         "__assert_fail" => 81,
+        "__uflow" => 82,
+        "ungetc" => 83,
+        "fdopen" => 84,
+        "__memcpy_chk" => 85,
+        "strspn" => 86,
+        "strcoll" => 87,
+        "memchr" => 88,
+        "memrchr" => 89,
+        "rawmemchr" => 90,
+        "__isoc23_strtoumax" | "__isoc23_strtoul" | "__isoc23_strtoull" => 91,
+        "__isoc23_strtoimax" | "__isoc23_strtol" | "__isoc23_strtoll" => 92,
+        "qsort" => 93,
+        "link" => 94,
+        "unlink" => 95,
+        "dup2" => 96,
+        "iswblank" => 97,
+        "freopen" => 98,
+        "__ctype_toupper_loc" => 99,
         _ => return None,
     })
 }
@@ -104,6 +122,7 @@ fn memory(text: &mut String, file: &object::File<'_>, links: &Links) -> Result<(
     text.push_str("static void bind_streams(void){\n");
     for (&addr, name) in &links.copies {
         let value = match name.as_str() {
+            "__environ" | "environ" => "saved_env",
             "stdin" => "STREAM_BASE",
             "stdout" => "STREAM_BASE+STREAM_STEP",
             "stderr" => "STREAM_BASE+2*STREAM_STEP",
@@ -432,11 +451,20 @@ pub fn source(p: &Project) -> Result<String> {
         direct::emit(&mut text, &graphs, root, Some(&imports))?,
         "Unresolved indirect transfer in hosted program"
     );
-    text.push_str("static void guest_callback(U pc,U arg){U s[89]={0};s[8]=arg;s[22]=TLS;s[5]=STACK+65528;store(s[5],STOP,8);U ret; switch(pc){\n");
+    text.push_str(
+        "static U guest_callback(U pc,U first,U second,U sp){
+    static unsigned depth;
+    if(++depth>16)abort();
+    U s[89]={0};
+    s[8]=first;s[7]=second;s[22]=TLS;s[5]=sp;
+    store(sp,STOP,8);
+    U ret;
+    switch(pc){\n",
+    );
     for addr in callbacks {
         writeln!(text, "case {addr}:ret=f{addr}(s,0);break;")?;
     }
-    text.push_str("default:abort();} if(ret!=STOP||s[5]!=STACK+65536)abort();}\n");
+    text.push_str("default:abort();} if(ret!=STOP||s[5]!=sp+8)abort();--depth;return s[1];}\n");
     Ok(text)
 }
 

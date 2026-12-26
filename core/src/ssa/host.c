@@ -188,6 +188,8 @@ int main(int argc,char **argv,char **envp){
     if(slot_opterr)store(slot_opterr,1,4);
     if(slot_optopt)store(slot_optopt,'?',4);
     if(atexit(run_handlers))abort();
+    store(TLS+176,TLS+2048,8);
+    memcpy(tls_area+1536,*__ctype_toupper_loc()-128,384*sizeof(int));
     store(TLS+160,TLS+512,8);
     memcpy(tls_area+256,*__ctype_b_loc()-128,384*sizeof(unsigned short));
     store(STACK+65528,STOP,8);
