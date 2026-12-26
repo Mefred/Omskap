@@ -3622,6 +3622,7 @@ dependencies = [
  "gimli",
  "iced-x86",
  "object 0.37.3",
+ "rayon",
  "rusqlite",
  "serde",
  "serde_json",

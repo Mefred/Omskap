@@ -257,28 +257,56 @@ pub struct Coverage {
     pub blockers: BTreeMap<String, (usize, u64)>,
 }
 impl Coverage {
+    pub(crate) fn measure(f: &Function) -> Self {
+        let mut report = Self {
+            visited: 1,
+            ..Default::default()
+        };
+        match Graph::lift(f) {
+            Ok(mut graph) => {
+                report.lifted = 1;
+                report.partial = usize::from(f.incomplete);
+                report.blocks = graph.blocks.len();
+                report.values = graph.blocks.values().map(|b| b.values.len()).sum();
+                report.removed = graph.simplify();
+            }
+            Err(e) => {
+                report
+                    .blockers
+                    .insert(e.root_cause().to_string(), (1, f.address));
+            }
+        }
+        report
+    }
+    pub(crate) fn merge(&mut self, part: Self) {
+        self.visited += part.visited;
+        self.lifted += part.lifted;
+        self.partial += part.partial;
+        self.blocks += part.blocks;
+        self.values += part.values;
+        self.removed += part.removed;
+        for (reason, (count, address)) in part.blockers {
+            let (n, ip) = self.blockers.entry(reason).or_insert((0, address));
+            *n += count;
+            *ip = (*ip).min(address);
+        }
+    }
     pub fn scan(p: &crate::Project, mut progress: impl FnMut(usize, usize) -> bool) -> Self {
+        use rayon::prelude::*;
         let mut report = Self::default();
-        for f in p.data.functions.values() {
-            if !progress(report.visited, p.data.functions.len()) {
+        let mut functions = p.data.functions.values();
+        let total = functions.len();
+        loop {
+            let batch: Vec<_> = functions.by_ref().take(64).collect();
+            if batch.is_empty() {
                 break;
             }
-            report.visited += 1;
-            match Graph::lift(f) {
-                Ok(mut graph) => {
-                    report.lifted += 1;
-                    report.partial += usize::from(f.incomplete);
-                    report.blocks += graph.blocks.len();
-                    report.values += graph.blocks.values().map(|b| b.values.len()).sum::<usize>();
-                    report.removed += graph.simplify();
+            let summaries: Vec<_> = batch.par_iter().map(|f| Self::measure(f)).collect();
+            for summary in summaries {
+                if !progress(report.visited, total) {
+                    return report;
                 }
-                Err(e) => {
-                    report
-                        .blockers
-                        .entry(e.root_cause().to_string())
-                        .or_insert((0, f.address))
-                        .0 += 1;
-                }
+                report.merge(summary);
             }
         }
         report

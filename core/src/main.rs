@@ -28,6 +28,10 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
+    if cmd == "coverage" {
+        print!("{}", Project::coverage(&dir)?.listing());
+        return Ok(());
+    }
     let mut p = if cmd == "new" {
         Project::create(
             dir,
@@ -76,10 +80,6 @@ fn main() -> Result<()> {
     }
     if cmd == "ssa-rebuild" {
         println!("{}", ssa::backend::rebuild(&mut p)?);
-        return Ok(());
-    }
-    if cmd == "coverage" {
-        print!("{}", ssa::Coverage::scan(&p, |_, _| true).listing());
         return Ok(());
     }
     if cmd == "profile" {

@@ -46,6 +46,56 @@ impl Project {
         Ok((config, f))
     }
 
+    /// Stream a consistent SQLite snapshot. Only a batch of encoded
+    /// functions and one decoded body per running worker are resident.
+    pub fn coverage(dir: &Path) -> Result<ssa::Coverage> {
+        use rayon::prelude::*;
+        if !dir.join(DB).try_exists()? {
+            return Ok(ssa::Coverage::scan(&Self::open(dir.to_owned())?, |_, _| {
+                true
+            }));
+        }
+        let config = Self::verified_config(dir)?;
+        let mut db =
+            Connection::open_with_flags(dir.join(DB), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx = db.transaction()?;
+        let digest: String = tx.query_row(
+            "SELECT digest FROM state WHERE id=1 AND version=1",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            config.sha256 == digest,
+            "Database belongs to another executable"
+        );
+        let mut stmt = tx.prepare("SELECT address,body FROM functions ORDER BY address")?;
+        let mut rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut report = ssa::Coverage::default();
+        loop {
+            let batch = rows
+                .by_ref()
+                .take(64)
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if batch.is_empty() {
+                break;
+            }
+            let summaries = batch
+                .into_par_iter()
+                .map(|(address, body)| -> Result<_> {
+                    let f: Function = serde_json::from_slice(&body)?;
+                    ensure!(address == f.address, "Inconsistent function key");
+                    Ok(ssa::Coverage::measure(&f))
+                })
+                .collect::<Vec<_>>();
+            for summary in summaries {
+                report.merge(summary?);
+            }
+        }
+        Ok(report)
+    }
+
     pub fn revision(&self) -> i64 {
         self.revision
     }

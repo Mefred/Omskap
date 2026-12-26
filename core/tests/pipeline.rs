@@ -1500,3 +1500,27 @@ fn rotate_permute_and_directional_fill_match_unicorn() -> Result<()> {
     assert!(report.contains("direct CFG + dispatcher"), "{report}");
     Ok(())
 }
+
+#[test]
+fn batched_coverage_matches_memory_and_ignores_unrelated_history() -> Result<()> {
+    use omskap_core::ssa::Coverage;
+    let (_dir, mut p) = fixture(false);
+    p.discover(|_, _| true)?;
+    let template = p.data.functions[&p.config.entry].clone();
+    for n in 0..140 {
+        let mut f = template.clone();
+        f.address = 0x800000 + n;
+        p.data.functions.insert(f.address, f);
+    }
+    p.save()?;
+    let expected = Coverage::scan(&p, |_, _| true);
+    let partial = Coverage::scan(&p, |done, _| done < 67);
+    assert_eq!(partial.visited, 67);
+    assert_eq!(expected.visited, 143);
+    let db = rusqlite::Connection::open(p.dir.join("analysis.sqlite3"))?;
+    db.execute("UPDATE state SET history=x'ff'", [])?;
+    assert_eq!(Project::coverage(&p.dir)?.listing(), expected.listing());
+    db.execute("UPDATE functions SET body=x'ff' WHERE address=8388747", [])?;
+    assert!(Project::coverage(&p.dir).is_err());
+    Ok(())
+}
