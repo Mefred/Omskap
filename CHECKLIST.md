@@ -34,6 +34,15 @@
 - [x] GPUI and CLI expose SSA, tracing, export, coverage and profile choice. Verified GPUI SSA export and coverage under Xvfb. Local coverage figures and limitations are in README.
 - [x] Opt-in host compilation via -march=native. Tested stale builds cannot replace a published executable.
 - [x] Bounded dependency-ordered OpenAI draft workflow and offline plan command. Offline provider tests cover cancellation, resume, dependency summaries, cycles, limits and cache reuse.
+- [x] Direct C control flow and procedure calls with return checks, GCC LTO and a dispatcher oracle. Function export compares both eligible builds to Unicorn and reports warm timings.
+- [x] ELF startup main recovery, PLT and GOT bindings, local relative relocations, global memory, environment, errno, stack guard and selected libc adapters. PE library and import inventory is inspection-only.
+- [x] Hosted static rebuild of the stripped stream copier across four GCC configurations. GPUI Auto build smoke-tested on Xvfb with ten comparisons and case results visible.
+- [x] Bounded guest heap translation for malloc, free, calloc, realloc, reallocarray and strdup. Growing-buffer application passed 16 comparisons using malloc, calloc, realloc, strdup and free.
+- [x] Optional LLVM BOLT rewriting with automatic fallback on translation failure. GNU cat passed 13 cases, ls and sort eight each. Bubblewrap comparisons cover status, both streams and regular file contents.
+- [x] Bounded trace exploration with configurable edge saturation, observed jump and call targets and guarded relative jump tables.
+- [x] Selected SSE floating-point operations, packed arithmetic and AVX2 lanes. Hardware differential test covers a stripped application across 20 cases.
+- [x] Typed u32 proposals with isolated compilation, counterexample correction, reviewed version selection, export revalidation and rollback using an offline test provider.
+- [x] Indexed CLI inspection of one function with streaming input verification. Regression test confirms unrelated corrupt rows do not prevent inspection.
 
 ## Partial
 
@@ -41,15 +50,17 @@
 - [ ] One-hop call navigation shows up to 12 neighbors. GPUI provides block links without a graphical block layout. Symbols, entry, unwind records and direct calls are tracked together on each candidate. No calibrated confidence.
 - [ ] Open loads all function bodies. Reports and drafts share a serialized history row. Full lazy loading, per-analysis version invalidation and crash recovery across SQLite, TOML and artifact publication remain open.
 - [ ] OpenAI Responses API transport implemented. Live credentials and streaming unverified. Per-project model, effort, output limit and optional estimated budget. One GUI operation at a time. No automatic retries or provider-wide limiter. Cancellation waits for stream activity.
-- [ ] Structured drafts remain review-only. Historical drafts are retained in SQLite. Need version selection, diff, validation, acceptance and rollback. Neighbor summaries are available without a recovered type system.
+- [ ] Free-form drafts remain review-only. General candidate diffs, validation and rollback beyond pure u32 code remain open. Neighbor summaries are available without a recovered type system.
 - [ ] CPU target toggle and optimization level affect GCC. Meteor Lake uses an approximate tune. Graphics selections are descriptive. No performance guarantee or statistical benchmark suite.
-- [ ] Basic validation covers scalar u32 and four-word buffers. SSA validation compares RAX and 256 bytes under bounded deterministic inputs. Process checks cover exit and captured output only for the basic startup contract and input-independent SSA exit programs. No general memory, side-effect or resource comparison.
-- [ ] Runtime probes are bounded function emulation. Full process tracing, saturation thresholds, dynamic loading, general indirect jumps and automated input exploration remain open.
-- [ ] SSA handles selected integer and vector operations. Missing forms, undefined flags, stack unwinding, ABI recovery, TLS initialization and general memory regions limit compilation.
+- [ ] Basic validation covers scalar u32 and four-word buffers. SSA validation compares RAX and 256 bytes under bounded deterministic inputs. Hosted process checks depend on selected workloads and a flat filesystem. No general memory, side-effect or resource comparison.
+- [ ] Runtime probes are bounded function emulation. Full process tracing, dynamic loading, arbitrary indirect jumps and path-directed input generation remain open.
+- [ ] SSA handles selected integer and vector operations. Missing forms, undefined flags, stack unwinding, ABI recovery, custom TLS and general memory mappings limit compilation.
+- [ ] Additional relocations, unresolved imports, raw system calls and full SSA reconstruction of the installed GNU utilities. BOLT preserves parts of the input and its runtime.
+- [ ] BOLT profile input is wired but untested. Profile collection and repeatable application performance analysis remain open.
 
 ## Unimplemented
 
-- [ ] Relocations, pointer scans, gap discovery, imports and unresolved dependency resolution.
+- [ ] General pointer scans and gap discovery.
 - [ ] Full semantic and optimized IR, type and structure recovery, general decompilation and general whole-program linking.
-- [ ] Automatic SIMD optimization, PGO, LTO, cache layout, platform replacement, shader reconstruction, graphics generation and unified memory optimization.
+- [ ] Automatic SIMD optimization, compiler PGO, cache layout, platform replacement, shader reconstruction, graphics generation and unified memory optimization.
 - [ ] Global settings, additional OS/ABI targets, behavior-change permissions and AI optimization. No workload or quality modifications are applied.

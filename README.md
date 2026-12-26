@@ -1,6 +1,6 @@
 # Omskap
 
-An experimental Linux x86-64 workbench for inspecting PE and ELF files and recompiling bounded integer call graphs and a narrow class of freestanding programs. The GPUI app and CLI use the same Rust analysis library. No API key is needed for discovery, compilation or tests.
+An experimental Linux x86-64 workbench for inspecting PE and ELF files and recompiling supported functions, freestanding programs and stripped Linux applications. The GPUI app and CLI use the same Rust analysis library. No API key is needed for discovery, compilation or tests.
 ![GPUI inspecting the stripped arithmetic fixture](docs/workbench.png)
 
 ## Run
@@ -14,6 +14,47 @@ cargo run --locked -p omskap
 ```
 
 **New project** opens a Zenity file picker. Select an executable, then name a **new directory** in an existing parent. Discovery starts automatically. Open restores the whole directory. Discover resumes a checkpoint. Search filters names, hexadecimal addresses or discovery sources such as `unwind` and `direct call`. Click a caller or callee to navigate. Target cycles through Intel, generic and host profiles. Optimize switches between -O0 and -O3. When enabled, Omskap combines adjacent arithmetic into a wrapping multiply and add, preserving XOR boundaries. The pseudocode pane previews changed steps before validation. Validate builds, compares and times the selected supported function.
+
+### Rebuild a Linux application
+
+Use trusted inputs and projects on a development machine. Application comparison requires Linux user namespaces, Bubblewrap, util-linux, GNU coreutils and the Debian library layout. Hosted builds need GCC with static libc. Install LLVM BOLT for binary rewriting. Set `OMSKAP_BOLT` to override the default `llvm-bolt-19`.
+
+```sh
+sudo apt install bubblewrap util-linux coreutils libc6-dev bolt-19
+tool=target/debug/omskap-core
+work=$(mktemp -d)
+gcc -O2 -s -fno-plt fixtures/stream.c -o "$work/stream"
+"$tool" new "$work/project" "$work/stream"
+cp fixtures/workloads/stream.toml "$work/project/cases.toml"
+"$tool" links "$work/project"
+"$tool" host-c "$work/project" > "$work/recovered.c"
+"$tool" hosted "$work/project"
+"$tool" new "$work/cat" /bin/cat
+cp fixtures/workloads/cat.toml "$work/cat/cases.toml"
+"$tool" auto "$work/cat"
+```
+
+In GPUI use **Links** to review dependencies and select the entry for **Auto build**, **Hosted** or **BOLT**. Auto build tries hosted translation first. When translation fails it reports the blocker and tries BOLT. A failed compilation or behavioral comparison stops publication.
+
+![GPUI showing ten isolated application comparisons after Auto build](docs/application.png)
+
+**Hosted** finds main through glibc startup, follows direct calls across stripped fragments, binds recognized PLT and RIP-relative GOT calls, and statically links generated SSA code with libc. It needs no original executable at runtime. The bridge translates guest addresses before libc access. It models argc, argv, envp, getenv, errno, a stack guard, read-only open, close, read, write, basic character I/O, memory and string operations. See [the adapter list](core/src/ssa/host.rs). Relative relocations initialize .data, .bss, .rodata and .data.rel.ro. The image limit is 16 MiB with a 64 KiB stack and 1 MiB argument and environment area. Heap slots support malloc, calloc, realloc, reallocarray, free and strdup with bounds checks, up to 65,536 live blocks, 16 MiB per block and 64 MiB total. The hosted path allows 256 translated procedures and 50 million block visits. Arbitrary dynamic binding, custom thread storage, constructors, direct Linux I/O syscalls and unresolved indirect transfers remain unsupported.
+
+**BOLT** or `bolt DIR` optimizes existing ELF machine code and requires a changed text section. It preserves dynamic dependencies and can leave functions untouched. An optional matching `profile.fdata` in the project enables ExtTSP block ordering. Only unprofiled rewriting was exercised locally. GNU cat reached an unbound setlocale call during hosted translation and used this path.
+
+**Comparison** runs each executable as /app in a separate Bubblewrap namespace with read-only system libraries, a fresh working directory, cleared environment and C locale. Limits include 8 seconds elapsed, 4 CPU seconds, 512 MiB address space and 8 MiB per file. Each trial compares status, stdout, stderr and final regular file contents in the flat work directory. One trial must succeed. Eight default trials cover empty and nonempty stdin, single and multiple files, file plus stdin, missing inputs, recovery and 256 KiB of binary data. Append up to 128 trials with [[case]] entries in cases.toml using name, args, env, stdin, files and optional expected status. See [cat cases](fixtures/workloads/cat.toml). These checks omit file metadata, external effects and untested paths. Toolchain and project files must be trusted.
+
+### Local measurements
+
+GCC 14 stripped builds of [stream](fixtures/stream.c) passed ten hosted comparisons each at -O0 non-PIE, -O2 with GOT calls, -O2 with stack protection and -Os PIE. [Reverse](fixtures/reverse.c) passed 16 cases with growing heap buffers. [Vectors](fixtures/vectors.c) passed 20 cases on AVX2 hardware. The following BOLT counts come from its own function inventory. Wall times are medians across heterogeneous single-run trials including sandbox startup. The mixed results give no reliable speedup estimate.
+
+| Installed utility | BOLT functions rewritten | Cases passed | Original µs | Rewritten µs |
+| --- | ---: | ---: | ---: | ---: |
+| cat | 114 / 178 | 13 | 4595 | 4849 |
+| ls | 327 / 446 | 8 | 5565 | 6012 |
+| sort | 258 / 387 | 8 | 6827 | 5938 |
+
+For SSA function exports, a separate warm benchmark compares the dispatcher and direct control flow. The local 53-step accumulator measured 128 vs 61 ns per call and a four-word transform measured 69 vs 62 ns. These medians use seven groups of 512 calls including timer overhead and excluding buffer reset. Both paths use generated code.
 
 ### Recompile a recursive sort
 
@@ -41,30 +82,29 @@ Select **SSA** to inspect block arguments, values and exits. **Trace** and **SSA
 
 ### SSA and execution boundaries
 
-- **Lifting** uses iced-x86 for decoding and emits bit-vector operations with local IDs, instruction provenance and explicit memory effects. Edges pass a sparse state tuple, with slot 0 for memory, 1–16 for general registers in x86 encoding order and 17–21 for CF, ZF, SF, OF and PF. Slots 22–23 hold symbolic FS and GS bases, 24–55 hold pairs of 64-bit XMM lanes, and 56 holds DF. Blocks split at calls. Loop backedges and joins pass updated values in parallel. The optimized path folds constants, shares pure expressions and drops unused values while preserving ordered reads and writes.
-- **Integer coverage** includes GPR aliases, MOV, MOVZX, MOVSX, MOVSXD, LEA, ADD, ADC, SUB, SBB, INC, DEC, NEG, AND, OR, XOR, NOT, TEST, CMP, MUL, IMUL, DIV, IDIV, SHL, SHR, SAR, CWD, CDQ, CQO, CDQE, register BT/BTC/BTR/BTS, BSF, BSR, CMOVcc, SETcc, Jcc, JMP, near CALL, plain RET, 64-bit PUSH, register POP, LEAVE, NOP and ENDBR64. Only selected operand forms are supported. Do not rely on architecturally undefined flags. Division checks zero divisors and quotient overflow. FS and GS references can lift but require a thread environment for export. No floating-point arithmetic or atomic semantics.
-- **Data movement** includes CLD, STD, directional MOVSB/W/D/Q with 64-bit addresses and optional REP, with a separate 50,000-element runner budget. Legacy XMM support includes MOVD/Q, MOVDQA/U, MOVAPS/UPS/APD/UPD, bitwise AND/OR/XOR, PADDQ, PSUBQ, PUNPCKLQDQ/HQDQ and SHUFPD. Aligned memory forms check alignment. No AVX or general vectorization.
-- **Discovery** propagates constants through a worklist and joins agreeing predecessor values. A second block-local analysis considers small masks, conditional alternatives and read-only tables with at most 64 values per set. Candidates can be spurious. A trace records concrete visited addresses and call targets in SQLite. Neither approach proves all dynamic targets were found.
+- **Lifting** uses iced-x86 for decoding and emits bit-vector operations with local IDs, instruction provenance and explicit memory effects. Edges pass a sparse state tuple, with slot 0 for memory, 1–16 for general registers in x86 encoding order and 17–21 for CF, ZF, SF, OF and PF. Slots 22–23 hold symbolic FS and GS bases, 24–55 hold pairs of 64-bit XMM lanes, 56 holds DF and 57–88 store upper YMM lanes. Blocks split at calls. Loop backedges and joins pass updated values in parallel. The optimized path folds constants, shares pure expressions and drops unused values while preserving ordered reads and writes.
+- **Integer coverage** includes GPR aliases, MOV, MOVZX, MOVSX, MOVSXD, LEA, ADD, ADC, SUB, SBB, INC, DEC, NEG, AND, OR, XOR, NOT, TEST, CMP, MUL, IMUL, DIV, IDIV, SHL, SHR, SAR, CWD, CDQ, CQO, CDQE, register BT/BTC/BTR/BTS, BSF, BSR, CMOVcc, SETcc, Jcc, JMP, near CALL, plain RET, 64-bit PUSH, register POP, LEAVE, NOP and ENDBR64. Only selected operand forms are supported. Do not rely on architecturally undefined flags. Division checks zero divisors and quotient overflow. FS and GS references can lift but require a thread environment for export. Atomic semantics remain unsupported.
+- **Data movement** includes CLD, STD, directional MOVSB/W/D/Q with 64-bit addresses and optional REP, with a separate 50,000-element runner budget. Legacy XMM support includes MOVD/Q, MOVDQA/U, MOVAPS/UPS/APD/UPD, bitwise AND/OR/XOR, PADDQ, PSUBQ, PUNPCKLQDQ/HQDQ and SHUFPD. Aligned memory forms check alignment. Selected VEX moves, logic, VPADDD/Q, VPSUBD/Q, VPMULLD and VZEROUPPER support 128/256-bit data. Legacy PADDD, PSUBD and PMULLD are also supported.
+- **Floating point** includes selected scalar SSE moves, comparisons, signed integer conversions, precision changes and ADD/SUB/MUL/DIV on single and double values. Packed SSE and AVX arithmetic uses explicit lanes. Generated C disables contraction. MXCSR modes, exception flags and exact NaN payloads remain outside validation.
+- **Discovery** propagates constants through a worklist and joins agreeing predecessor values. A second block-local analysis considers small masks, conditional alternatives and read-only tables with at most 64 values per set. Candidates can be spurious. A trace records concrete visited addresses and call targets in SQLite. **Explore** or `explore DIR HEX [ARGS : WORDS]` varies scalar inputs or buffer contents for up to 128 probes, records new paths, merges observed indirect calls and jumps and repeats discovery. Set saturation in project.toml to 1–64 consecutive probes without new edges (default 12). Bounded relative jump tables use guarded targets. Saturation cannot prove all dynamic targets were found.
 - **Tracing** runs a Python Unicorn helper on a verified copy of an x86-64 ELF. Load segments are read-only, limited to 64 MiB. Each case gets a fresh 64 KiB stack and buffer, a return sentinel and a 50,000-instruction limit. No dynamic loader, imports, system calls or OS emulation. Only use trusted projects and fixtures in a controlled environment.
-- **Static export** translates the reachable SSA blocks to C with a bounded dispatcher and uses GCC-compatible cc with static linking. Limits are 128 functions, 4,096 input instructions, 1 MiB of ELF .rodata and 50,000 dispatched blocks per run. Unsupported instructions and missing direct successors stop generation. Unknown transfers and unmapped accesses fail at runtime. This produces a function runner with an argument adapter. General process startup, relocation processing and external library linking remain open.
-- **Differential validation** checks RAX and all 256 buffer bytes against Unicorn on the seed and 96 generated cases before publishing. Buffer mode keeps argument values including lengths fixed and varies the words. Scalar mode varies registers. Use bounded workloads. Passing cases give evidence for tested inputs only. Registers other than RAX, external side effects and resource usage are outside this comparison.
+- **Static export** translates the reachable SSA blocks to C procedures with direct branches and calls, checked return addresses and a depth limit of 1,024. GCC allocates registers and uses LTO at -O3. Function export retains a bounded dispatcher for fallback and comparison. Inspect the automatic and dispatcher sources with `ssa-c` and `ssa-reference`. Limits are 128 functions, 4,096 input instructions, 1 MiB of ELF .rodata and 50,000 dispatched blocks per run. Unsupported instructions and missing direct successors stop generation. Unknown transfers and unmapped accesses fail at runtime. This produces a function runner with an argument adapter. For process inputs and libc see Hosted above.
+- **Differential validation** checks RAX and all 256 buffer bytes from the dispatcher and eligible direct builds against Unicorn on the seed and 96 generated cases before publishing. Buffer mode keeps argument values including lengths fixed and varies the words. Scalar mode varies registers. Use bounded workloads. Passing cases give evidence for tested inputs only. Registers other than RAX, external side effects and resource usage are outside this comparison.
 - **Profiles** can be selected with `omskap-core profile DIR meteor`, `generic` or `host`, or by cycling **Target**. The host option passes `-march=native`. These executables may fail on a different CPU. The default Meteor Lake setting uses a scheduling approximation. GPU and graphics fields remain descriptive.
 
 ### Measure lift coverage
 
 Choose **Coverage** or run `target/debug/omskap-core coverage DIR`. The report counts candidates that lift, how many of these have incomplete discovery, and the first unsupported operation for each failed lift. It also counts values removed by a trial simplification. Pause, resume and cancel work between functions in GPUI.
 
-![GPUI showing SSA coverage and the first blockers for ls](docs/coverage.png)
-
 Local Linux samples with default discovery limits gave the following results. Hash prefixes identify the input builds. The counts can change with compiler, binary version and discovery settings.
 
 | Program | SHA-256 prefix | Candidates | Lifted | Partial among lifted |
 | --- | --- | ---: | ---: | ---: |
-| ls | 833d6f9cf3ed | 436 | 414 | 282 |
-| cat | 8a5c20c3400a | 169 | 168 | 125 |
-| sort | 4bf4f14424fa | 376 | 354 | 236 |
+| ls | 833d6f9cf3ed | 437 | 427 | 291 |
+| cat | 8a5c20c3400a | 172 | 171 | 128 |
+| sort | 4bf4f14424fa | 377 | 369 | 247 |
 
-These counts describe the instructions reached by discovery. Even a complete lift can depend on unavailable imports, TLS, process startup or other runtime state. None of these three utilities was rebuilt as a whole program.
+These counts describe the instructions reached by discovery. Even a complete lift can depend on unavailable imports, TLS, process startup or other runtime state. All three utilities still rely on binary rewriting for the application tests.
 
 ### Reproduce the vertical slice
 
@@ -155,7 +195,7 @@ The CLI cfg command writes Graphviz DOT to standard output. Render the example w
 
 - **src/main.rs** owns the GPUI workbench. A worker thread handles dialogs, persistence, discovery, inference and compilation. A channel posts events to the UI. One operation runs at a time. Pause and cancel are cooperative at function boundaries. The function list refreshes after completion or cancellation.
 - **core/src/lib.rs** uses object for executable text sections and symbols, then iced-x86 for recursive traversal. Breadth-first queues deduplicate addresses, starting from entry, defined text symbols, ELF .eh_frame records (via gimli) and PE .pdata runtime function records. Direct near calls enqueue new functions. Conditional jumps explore both paths. Machine IR records instruction addresses, original bytes, opcode IDs, formatted assembly and intraprocedural successors. Calls are separate function edges. Partial indicates a decoding or traversal limit, indirect transfer or unsupported flow such as syscall. Decoded does not guarantee correct boundaries. Branches to separate entry, symbol or unwind starts become cross-function dependencies. Other tail jumps can merge functions and thunks can count as functions.
-- **Project storage** uses input.bin, project.toml and analysis.sqlite3. SHA-256 binds the input to the project. Opening a legacy project imports analysis.json once and retains the original. SQLite stores one row per function, indexed call edges, trace records and a serialized history of reports and drafts. Discovery checkpoints dirty rows every 128 changed functions and at normal stop. A crash may lose the current batch. The default limits are 4,096 functions and 2,048 instructions per function. Raising max_instructions and scanning again revisits marked truncations. A revision check rejects stale saves and artifact publication. Use one writer and edit TOML with the app closed. Configuration, executable renames and database commits do not share a crash-atomic transaction. Open still loads all function bodies into memory.
+- **Project storage** uses input.bin, project.toml and analysis.sqlite3. SHA-256 binds the input to the project. Opening a legacy project imports analysis.json once and retains the original. SQLite stores one row per function, indexed call edges, trace records and a serialized history of reports and drafts. Discovery checkpoints dirty rows every 128 changed functions and at normal stop. A crash may lose the current batch. The default limits are 4,096 functions and 2,048 instructions per function. Raising max_instructions and scanning again revisits marked truncations. A revision check rejects stale saves and artifact publication. Use one writer and edit TOML with the app closed. Configuration, executable renames and database commits do not share a crash-atomic transaction. CLI show, cfg and ssa stream the input hash and fetch one indexed function without loading history. Full project open still loads all function bodies.
 - **core/src/leaf.rs** lifts exact encodings to a small unsigned arithmetic IR. The initial instruction can be mov eax,edi (89 f8), imul eax,edi,imm8 (6b c7), or lea eax,[rdi + disp8] (8d 47) with optional scaled RDI index (8d 44 plus SIB with both registers RDI), followed by zero or more imul eax,eax,imm8 (6b c0), add/sub/xor eax,imm8 (83 c0/e8/f0), then ret (c3), at most 64 instructions total. Linux SysV uint32_t input and return only. The same deterministic lift produces pseudocode and C. The generic profile uses -mtune=generic. The Meteor Lake profile approximates hybrid CPU scheduling with -mtune=alderlake. Xe-LPG and Vulkan are metadata.
 - **core/src/scalar.rs** handles additional straight-line compiler output using immutable 32-bit values. Only EDI is defined at entry. Supported forms include register moves, constants, LEA arithmetic, wrapping add/subtract/multiply, logical shifts by constants, bitwise operations, negation, unsigned CMP with conditional moves and sign selection after NEG. Outside the four-word mode, memory accesses, undefined register reads and callee-saved register writes fail preflight. Direct input comparisons add the threshold and both neighbors to the validation cases.
 - **core/src/program.rs** reconstructs a pure u32 function from contiguous code. An optional test edi,edi or cmp edi,imm8/imm32 followed by a short or near forward comparison branch splits two disjoint return paths. Equality, unsigned and signed ordering are supported. Up to 64 skipped alignment bytes between the first return and branch target are replaced with traps in the validation harness. Program rebuild still requires contiguous coverage. Each path is an arithmetic leaf, a constant return (xor eax,eax or mov eax,imm32) or a direct relative call forwarding the input, immediately followed by ret. At most 32 functions may occupy a span of 1 MiB. Recursion, overlaps, unknown callees and mismatched edges fail preflight. The source command emits compilable C for this subset.
@@ -165,7 +205,9 @@ The CLI cfg command writes Graphviz DOT to standard output. Render the example w
 
 Set OPENAI_API_KEY securely in the launching process. Use Model to set the model and reasoning effort (blank omits reasoning). Reconstruct or `target/debug/omskap-core ai /tmp/demo 401020` explicitly sends a request to the official Responses API. Allow HTTPS to api.openai.com. Only use inputs you have permission to share.
 
-**core/src/ai.rs** sends up to 128 instructions including their bytes, platform, available lift, and up to eight adjacent function names, addresses and short prior summaries. curl reads the authorization header from stdin. Streaming updates the byte count. Cancellation is checked on incoming lines with a 120-second request timeout. Completed structured drafts and usage are cached by request hash in SQLite. Small functions may also include up to 6,000 characters of simplified SSA and a bounded indirect target list. The UI shows the latest draft. No generated text is executed or accepted.
+**core/src/ai.rs** sends up to 128 instructions including their bytes, platform, available lift, and up to eight adjacent function names, addresses and short prior summaries. curl reads the authorization header from stdin. Streaming updates the byte count. Cancellation is checked on incoming lines with a 120-second request timeout. Completed structured drafts and usage are cached by request hash in SQLite. Small functions may also include up to 6,000 characters of simplified SSA and a bounded indirect target list. The UI shows the latest draft. Free-form drafts remain review-only.
+
+**Propose** or `propose DIR HEX ATTEMPTS` requests a separate typed candidate for supported pure u32 functions. Choose 1–3 attempts. Rust renders a restricted sequence of operations into C. Raw model source is never compiled. An isolated GCC harness compares 65,536 inputs and can send a failing counterexample back for correction. Inspect **Versions** or `proposals DIR HEX`. **Accept** or `accept DIR HEX ID` rechecks a passing version and selects it for basic `export`, which validates again. **Revert** or `revert DIR HEX` restores deterministic selection and keeps previous artifacts. Offline provider tests cover wrong answers, correction, selection and rollback. Live requests were unverified.
 
 Preview dependency order offline with `omskap-core ai-plan DIR HEX LIMIT`. **AI graph** or `omskap-core ai-graph DIR HEX LIMIT` requests drafts in callee-first order, using earlier summaries and checkpointing each result. The limit must be 1–32 functions. Oversized plans and missing dependencies stop before any requests. Cycles visit each function once. Repeat after cancellation to reuse identical cached requests. No trace buffers are included.
 
@@ -188,8 +230,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --locked
 cargo test --workspace --locked
-# With the virtual environment above
-OMSKAP_PYTHON="$PWD/.venv/bin/python" cargo test --workspace --locked -- --ignored
+# Include Unicorn, BOLT, Bubblewrap and hardware tests on a compatible host
+OMSKAP_PYTHON="$PWD/.venv/bin/python" cargo test --workspace --locked -- --include-ignored
 ```
 
 See [implementation checklist](CHECKLIST.md). The fixture and implementation are distributed under the repository's Apache 2.0 license.
