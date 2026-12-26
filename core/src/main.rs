@@ -5,7 +5,29 @@ fn main() -> Result<()> {
     let cmd = args.next().context(
         "propose DIR HEX ATTEMPTS | proposals/revert DIR HEX | accept DIR HEX ID | auto/links/host-c/hosted DIR | bolt DIR | ssa-rebuild DIR | coverage DIR | profile DIR meteor/generic/host | ai-plan/ai-graph DIR HEX LIMIT | new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | explore/trace/ssa-export/ssa-reference/ssa-c DIR HEX [ARGS : WORDS] | show/ssa/cfg/source/validate/export/ai DIR HEX",
     )?;
-    let dir = args.next().context("Missing project directory")?.into();
+    let dir: std::path::PathBuf = args.next().context("Missing project directory")?.into();
+    if matches!(cmd.as_str(), "cfg" | "show" | "ssa") {
+        let address = u64::from_str_radix(
+            args.next()
+                .context("Expected hex address")?
+                .trim_start_matches("0x"),
+            16,
+        )?;
+        let (config, f) = Project::inspect_function(&dir, address)?;
+        match cmd.as_str() {
+            "show" => println!("{config:?}\n{f:#?}"),
+            "cfg" => print!("{}", f.dot()),
+            _ => {
+                let mut g = ssa::Graph::lift(&f)?;
+                if config.optimize {
+                    g.simplify();
+                }
+                print!("{}", g.listing());
+                println!("Call sites: {:x?}", g.call_targets());
+            }
+        }
+        return Ok(());
+    }
     let mut p = if cmd == "new" {
         Project::create(
             dir,
@@ -152,38 +174,17 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if matches!(cmd.as_str(), "cfg" | "source" | "ssa") {
+    if cmd == "source" {
         let address = u64::from_str_radix(
             args.next()
                 .context("Expected hex address")?
                 .trim_start_matches("0x"),
             16,
         )?;
-        if cmd == "ssa" {
-            let f = p.data.functions.get(&address).context("Unknown function")?;
-            let mut g = ssa::Graph::lift(f)?;
-            if p.config.optimize {
-                g.simplify();
-            }
-            print!("{}", g.listing());
-            println!("Call sites: {:x?}", g.call_targets());
-            return Ok(());
-        }
-        if cmd == "source" {
-            anyhow::ensure!(p.config.format == "Elf", "SysV ELF only");
-            print!(
-                "{}",
-                program::Program::decode(&p, address)?.source(p.config.optimize)
-            );
-            return Ok(());
-        }
+        anyhow::ensure!(p.config.format == "Elf", "SysV ELF only");
         print!(
             "{}",
-            p.data
-                .functions
-                .get(&address)
-                .context("Unknown function")?
-                .dot()
+            program::Program::decode(&p, address)?.source(p.config.optimize)
         );
         return Ok(());
     }
@@ -192,7 +193,7 @@ fn main() -> Result<()> {
         "rebuild" => println!("{}", native::rebuild(&mut p)?),
         "new" | "scan" => p.discover(|_, _| true)?,
         "list" | "leaves" | "buildable" => (),
-        "show" | "validate" | "export" | "ai" => {
+        "validate" | "export" | "ai" => {
             let addr = u64::from_str_radix(
                 args.next()
                     .context("Expected hex address")?
@@ -200,10 +201,6 @@ fn main() -> Result<()> {
                 16,
             )?;
             match cmd.as_str() {
-                "show" => println!(
-                    "{:#?}",
-                    p.data.functions.get(&addr).context("Unknown function")?
-                ),
                 "export" => println!("{}", native::export(&mut p, addr)?),
                 "validate" => println!("{}", native::validate(&mut p, addr)?),
                 _ => {

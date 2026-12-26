@@ -6,15 +6,51 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 const DB: &str = "analysis.sqlite3";
 
 impl Project {
+    fn verified_config(dir: &Path) -> Result<Config> {
+        let config: Config = toml::from_str(&fs::read_to_string(dir.join("project.toml"))?)?;
+        let mut digest = Sha256::new();
+        std::io::copy(&mut fs::File::open(dir.join("input.bin"))?, &mut digest)?;
+        ensure!(
+            format!("{:x}", digest.finalize()) == config.sha256,
+            "Input hash mismatch"
+        );
+        Ok(config)
+    }
+
+    /// Read one indexed body without loading the call graph or project history.
+    pub fn inspect_function(dir: &Path, address: u64) -> Result<(Config, Function)> {
+        if !dir.join(DB).try_exists()? {
+            let mut p = Self::open(dir.to_owned())?;
+            return Ok((
+                p.config,
+                p.data
+                    .functions
+                    .remove(&address)
+                    .context("Unknown function")?,
+            ));
+        }
+        let config = Self::verified_config(dir)?;
+        let db =
+            Connection::open_with_flags(dir.join(DB), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let body: Vec<u8> = db
+            .query_row(
+                "SELECT body FROM functions JOIN state ON state.id=1
+             WHERE version=1 AND digest=?1 AND address=?2",
+                params![config.sha256, address as i64],
+                |r| r.get(0),
+            )
+            .optional()?
+            .context("Unknown function or mismatched analysis database")?;
+        let f: Function = serde_json::from_slice(&body)?;
+        ensure!(f.address == address, "Inconsistent function key");
+        Ok((config, f))
+    }
+
     pub fn revision(&self) -> i64 {
         self.revision
     }
     pub(crate) fn restore(dir: PathBuf) -> Result<Self> {
-        let config: Config = toml::from_str(&fs::read_to_string(dir.join("project.toml"))?)?;
-        ensure!(
-            hash(&fs::read(dir.join("input.bin"))?) == config.sha256,
-            "Input hash mismatch"
-        );
+        let config = Self::verified_config(&dir)?;
         let mut p = Self {
             dir,
             config,

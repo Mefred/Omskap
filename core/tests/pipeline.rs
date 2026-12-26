@@ -1289,3 +1289,33 @@ fn hosted_app_vector_lanes_are_validated_against_hardware() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn indexed_read_skips_unrelated_bodies_and_checks_identity() -> Result<()> {
+    let (_dir, mut p) = fixture(false);
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    let db = rusqlite::Connection::open(p.dir.join("analysis.sqlite3"))?;
+    assert!(
+        db.execute(
+            "UPDATE functions SET body=x'ff' WHERE address<>?1",
+            [entry as i64]
+        )? > 0
+    );
+    assert!(Project::open(p.dir.clone()).is_err());
+    let (_, f) = Project::inspect_function(&p.dir, entry)?;
+    assert_eq!(
+        serde_json::to_value(f)?,
+        serde_json::to_value(&p.data.functions[&entry])?
+    );
+    db.execute("UPDATE state SET digest='wrong'", [])?;
+    assert!(Project::inspect_function(&p.dir, entry).is_err());
+    fs::write(p.dir.join("input.bin"), b"changed")?;
+    assert!(
+        Project::inspect_function(&p.dir, entry)
+            .unwrap_err()
+            .to_string()
+            .contains("hash mismatch")
+    );
+    Ok(())
+}
