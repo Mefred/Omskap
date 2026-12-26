@@ -250,6 +250,13 @@ impl Builder {
                 (x, self.trunc(y, w))
             }
         };
+        let result = self.arithmetic_flags(m, w, a, b);
+        if !matches!(m, M::Cmp | M::Test) {
+            self.write(i, result)?;
+        }
+        Ok(())
+    }
+    fn arithmetic_flags(&mut self, m: M, w: u8, a: Id, b: Id) -> Id {
         let op = match m {
             M::Add | M::Adc | M::Inc => Add,
             M::Sub | M::Sbb | M::Cmp | M::Dec | M::Neg => Sub,
@@ -301,8 +308,67 @@ impl Builder {
             self.set(CF, zero);
             self.set(OF, zero);
         }
-        if !matches!(m, M::Cmp | M::Test) {
-            self.write(i, result)?;
+        result
+    }
+    fn atomic(&mut self, i: &I) -> Result<()> {
+        ensure!(
+            i.op0_kind() == K::Memory,
+            "Expected atomic memory destination"
+        );
+        let m = i.mnemonic();
+        let w = Self::width(i, 0)?;
+        let kind = match m {
+            M::Xchg => Atomic::Exchange,
+            M::Cmpxchg => Atomic::CompareExchange,
+            M::Add | M::Xadd | M::Inc => Atomic::FetchAdd,
+            M::Sub | M::Dec => Atomic::FetchSub,
+            M::Or => Atomic::FetchOr,
+            M::And => Atomic::FetchAnd,
+            M::Xor => Atomic::FetchXor,
+            _ => bail!("Unsupported locked operation {m:?}"),
+        };
+        let memory = self.get(MEM);
+        let address = self.addr(i)?;
+        let value = if matches!(m, M::Inc | M::Dec) {
+            self.k(1)
+        } else {
+            let rhs = self.read(i, 1)?;
+            self.trunc(rhs, w)
+        };
+        let acc = match w {
+            8 => R::AL,
+            16 => R::AX,
+            32 => R::EAX,
+            _ => R::RAX,
+        };
+        let expected = if m == M::Cmpxchg {
+            self.reg(acc)?
+        } else {
+            self.k(0)
+        };
+        let old = self.node(Op::Atomic {
+            kind,
+            memory,
+            address,
+            value,
+            expected,
+            bytes: w / 8,
+        });
+        self.set(MEM, old);
+        match m {
+            M::Cmpxchg => {
+                self.arithmetic_flags(M::Cmp, w, expected, old);
+                // On success the old word equals the accumulator.
+                self.put(acc, old)?;
+            }
+            M::Xchg => self.put(i.op1_register(), old)?,
+            M::Xadd => {
+                self.arithmetic_flags(M::Add, w, old, value);
+                self.put(i.op1_register(), old)?;
+            }
+            _ => {
+                self.arithmetic_flags(m, w, old, value);
+            }
         }
         Ok(())
     }
@@ -367,9 +433,18 @@ impl Builder {
         Ok(v)
     }
     fn instruction(&mut self, i: &I) -> Result<Option<Exit>> {
-        ensure!(!i.has_lock_prefix(), "Atomic instruction");
+        if i.has_lock_prefix() || (i.mnemonic() == M::Xchg && i.op0_kind() == K::Memory) {
+            self.atomic(i)?;
+            return Ok(None);
+        }
         match i.mnemonic() {
             M::Nop | M::Endbr64 => (),
+            M::Xchg if i.op0_kind() == K::Register && i.op1_kind() == K::Register => {
+                let a = self.read(i, 0)?;
+                let b = self.read(i, 1)?;
+                self.put(i.op0_register(), b)?;
+                self.put(i.op1_register(), a)?;
+            }
             M::Movq | M::Movd if i.op0_register().is_xmm() || i.op1_register().is_xmm() => {
                 self.move_scalar(i)?
             }

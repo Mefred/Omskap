@@ -46,7 +46,28 @@ pub enum Fp {
     Convert,
 }
 #[derive(Clone, Copy, Debug, Serialize, Hash, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Atomic {
+    Exchange = 0,
+    CompareExchange = 1,
+    FetchAdd = 2,
+    FetchSub = 3,
+    FetchAnd = 4,
+    FetchOr = 5,
+    FetchXor = 6,
+}
+#[derive(Clone, Copy, Debug, Serialize, Hash, PartialEq, Eq)]
 pub enum Op {
+    /// Sequentially consistent RMW. The previous word is also the
+    /// dependency token for subsequent memory effects.
+    Atomic {
+        kind: Atomic,
+        memory: Id,
+        address: Id,
+        value: Id,
+        expected: Id,
+        bytes: u8,
+    },
     Float(Fp, u8, Id, Id),
     Param(Slot),
     Const(u64),
@@ -160,6 +181,16 @@ impl Graph {
             writeln!(s, "bb_{:x}(state):", b.address).unwrap();
             for (id, v) in b.values.iter().enumerate() {
                 let text = match v.op {
+                    Op::Atomic {
+                        kind,
+                        memory,
+                        address,
+                        value,
+                        expected,
+                        bytes,
+                    } => format!(
+                        "atomic.seq_cst.{kind:?}{bytes} %{memory}, [%{address}], %{value}, expected %{expected}"
+                    ),
                     Op::BitIndex(a, reverse) => {
                         format!("{} %{a}", if reverse { "msb" } else { "lsb" })
                     }

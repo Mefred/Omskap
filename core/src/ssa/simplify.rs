@@ -7,6 +7,17 @@ impl Op {
     fn operands(&mut self, mut visit: impl FnMut(&mut Id)) {
         match self {
             Self::Param(_) | Self::Const(_) => (),
+            Self::Atomic {
+                memory,
+                address,
+                value,
+                expected,
+                ..
+            } => {
+                for id in [memory, address, value, expected] {
+                    visit(id);
+                }
+            }
             Self::Copy {
                 memory,
                 src,
@@ -54,7 +65,8 @@ impl Op {
     fn may_fault(self) -> bool {
         matches!(
             self,
-            Self::Copy { .. }
+            Self::Atomic { .. }
+                | Self::Copy { .. }
                 | Self::Load { .. }
                 | Self::Store { .. }
                 | Self::RequireAligned(..)

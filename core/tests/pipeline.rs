@@ -1524,3 +1524,17 @@ fn batched_coverage_matches_memory_and_ignores_unrelated_history() -> Result<()>
     assert!(Project::coverage(&p.dir).is_err());
     Ok(())
 }
+
+#[test]
+#[ignore = "requires requirements-trace.txt"]
+fn atomic_flags_old_values_and_buffer_match_unicorn() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "atomic.S");
+    p.discover(|_, _| true)?;
+    let entry = p.config.entry;
+    let seed = omskap_core::probe::Case::parse("@ : 7 4294967295 7 14 123 17 2 5")?;
+    let graph = omskap_core::ssa::Graph::lift(&p.data.functions[&entry])?;
+    assert!(graph.listing().contains("atomic.seq_cst.CompareExchange"));
+    let report = omskap_core::ssa::backend::export(&mut p, entry, &seed)?;
+    assert!(report.contains("direct CFG + dispatcher"), "{report}");
+    Ok(())
+}

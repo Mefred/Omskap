@@ -10,6 +10,17 @@ use std::{collections::BTreeSet, fs, process::Command};
 
 fn expression(op: Op) -> String {
     match op {
+        Op::Atomic {
+            kind,
+            address,
+            value,
+            expected,
+            bytes,
+            ..
+        } => format!(
+            "atomic_word(v{address},v{value},v{expected},{bytes},{})",
+            kind as u8
+        ),
         Op::Divide {
             low,
             high,

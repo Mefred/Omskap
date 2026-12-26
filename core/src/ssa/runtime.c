@@ -179,3 +179,30 @@ int main(int argc,char **argv) {
     return 0;
 }
 #endif
+
+// GCC atomics operate on a checked host mapping. Do not split unaligned
+// words into separate operations. The kind tags match ssa::Atomic.
+#define WORD_CASE(T) { \
+    T *p=(T*)ptr; T prior=(T)expected; \
+    switch(kind){ \
+    case 0: return __atomic_exchange_n(p,(T)value,__ATOMIC_SEQ_CST); \
+    case 1: __atomic_compare_exchange_n(p,&prior,(T)value,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);return prior; \
+    case 2: return __atomic_fetch_add(p,(T)value,__ATOMIC_SEQ_CST); \
+    case 3: return __atomic_fetch_sub(p,(T)value,__ATOMIC_SEQ_CST); \
+    case 4: return __atomic_fetch_and(p,(T)value,__ATOMIC_SEQ_CST); \
+    case 5: return __atomic_fetch_or(p,(T)value,__ATOMIC_SEQ_CST); \
+    case 6: return __atomic_fetch_xor(p,(T)value,__ATOMIC_SEQ_CST); \
+    default: abort();} \
+}
+static U atomic_word(U a,U value,U expected,U n,unsigned kind){
+    unsigned char *ptr=region(aligned(a,n),n);
+    if((uintptr_t)ptr%n)abort();
+    switch(n){
+        case 1: WORD_CASE(uint8_t)
+        case 2: WORD_CASE(uint16_t)
+        case 4: WORD_CASE(uint32_t)
+        case 8: WORD_CASE(uint64_t)
+        default: abort();
+    }
+}
+#undef WORD_CASE
