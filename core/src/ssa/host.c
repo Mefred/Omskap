@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/random.h>
+#include <sys/auxv.h>
 #define ARGS 0x30000000ULL
 #define TLS 0x40000000ULL
 static unsigned char args_area[1048576], tls_area[8192];
@@ -134,6 +135,9 @@ static U invoke(U *s,unsigned service){
     case 6: perror(a?string_at(a):NULL);break;
     case 7: result=strlen(string_at(a));break;
     case 8: result=(uint32_t)strcmp(string_at(a),string_at(b));break;
+    case 125:
+        if(getauxval(AT_SECURE))break;
+        // fall through to the guest environment for the actual pointer
     case 9: {
         const char *name=string_at(a);
         U n=strlen(name);

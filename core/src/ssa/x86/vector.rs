@@ -10,6 +10,35 @@ fn lane(r: R) -> Result<Slot> {
 }
 
 impl Builder {
+    pub(super) fn sign_mask(&mut self, i: &I) -> Result<()> {
+        let source = i.op1_register();
+        ensure!(
+            source.number() < 16 && (source.is_xmm() || source.is_ymm()),
+            "Expected XMM or YMM mask source"
+        );
+        let width = match i.mnemonic() {
+            M::Movmskps | M::Vmovmskps => 32,
+            M::Movmskpd | M::Vmovmskpd => 64,
+            _ => 8,
+        };
+        let mut result = self.k(0);
+        let count = if source.is_ymm() { 4 } else { 2 };
+        for chunk in 0..count {
+            let base = if chunk < 2 { 24 } else { 57 };
+            let bits = self.get(base + 2 * source.number() as Slot + chunk % 2);
+            for lane in 0..64 / width {
+                let sign = self.bit(bits, (lane + 1) * width - 1);
+                let placed = self.imm(
+                    Shl,
+                    sign,
+                    u64::from(chunk) * (64 / width as u64) + lane as u64,
+                );
+                result = self.bin(Or, result, placed);
+            }
+        }
+        self.write(i, result)
+    }
+
     fn vector_address(&mut self, i: &I) -> Result<(Id, Id)> {
         let raw = self.addr(i)?;
         let low = if matches!(i.mnemonic(), M::Movdqu | M::Movups | M::Movupd) {

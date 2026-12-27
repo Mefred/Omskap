@@ -161,7 +161,7 @@ impl Project {
             gpu: "Xe-LPG".into(),
             graphics: "Vulkan".into(),
             optimize: true,
-            max_instructions: 2048,
+            max_instructions: 4096,
             max_functions: 4096,
             model: "gpt-5-mini".into(),
             effort: "low".into(),

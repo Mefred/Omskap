@@ -2,6 +2,9 @@
 // No guest function pointer or variadic list is passed to native libc.
 #include <getopt.h>
 #include <signal.h>
+#include <time.h>
+#include <sys/inotify.h>
+#include <sys/vfs.h>
 #include <poll.h>
 #include <langinfo.h>
 #include <libintl.h>
@@ -104,6 +107,14 @@ static void sort_guest(U base,U count,U width,U target,U sp){
 extern unsigned long long __isoc23_strtoull(const char*,char**,int);
 extern long long __isoc23_strtoll(const char*,char**,int);
 #endif
+// Only these tokens may name native locale objects.
+#define LOCALE_BASE 0x51000000ULL
+static locale_t locales[32];
+static locale_t locale_at(U token){
+    U i=token-LOCALE_BASE;
+    if(i>=32 || !locales[i])abort();
+    return locales[i];
+}
 static U extended_service(U *s,unsigned service){
     U a=s[8],b=s[7],c=s[3],d=s[2],e=s[9],f=s[10];
     const char *text;
@@ -142,9 +153,9 @@ static U extended_service(U *s,unsigned service){
         return 0;
     case 60: _exit((int)a);
     case 61: case 80: return options(s,service==61);
-    case 62:{
+    case 114:case 115:case 62:{
         struct stat st={0};
-        int rc=fstat((int)a,&st);
+        int rc=service==62?fstat((int)a,&st):service==114?lstat(string_at(a),&st):stat(string_at(a),&st);
         if(!rc)memcpy(range(b,sizeof st,1),&st,sizeof st);
         return (uint32_t)rc;
     }
@@ -250,6 +261,50 @@ static U extended_service(U *s,unsigned service){
         return file?c:0;
     }
     case 99:return TLS+176;
+    case 108:return (uint32_t)raise((int)a);
+    case 109:return (uint32_t)isatty((int)a);
+    case 110:case 111:{
+        const char *src=string_at(a);
+        char *end;
+        double x=service==110?strtod(src,&end):strtod_l(src,&end,locale_at(c));
+        if(b)store(b,a+(end-src),8);
+        memcpy(&s[24],&x,sizeof x);
+        return 0;
+    }
+    case 112:{
+        if(c)abort();
+        for(U i=0;i<32;i++)if(!locales[i]){
+            locales[i]=newlocale((int)a,string_at(b),NULL);
+            return locales[i]?LOCALE_BASE+i:0;
+        }
+        errno=ENOMEM;return 0;
+    }
+    case 113:{
+        struct timespec req,rem;
+        memcpy(&req,range(a,sizeof req,0),sizeof req);
+        int rc=nanosleep(&req,&rem);
+        if(rc && errno==EINTR && b)memcpy(range(b,sizeof rem,1),&rem,sizeof rem);
+        return (uint32_t)rc;
+    }
+    case 116:
+        if((int)b!=0)abort();
+        return (uint32_t)kill((pid_t)a,0);
+    case 117:return (uint32_t)inotify_init();
+    case 118:return (uint32_t)pause();
+    case 119:return (uint32_t)inotify_add_watch((int)a,string_at(b),(uint32_t)c);
+    case 120:{
+        struct statfs info={0};
+        int rc=fstatfs((int)a,&info);
+        if(!rc)memcpy(range(b,sizeof info,1),&info,sizeof info);
+        return (uint32_t)rc;
+    }
+    case 121:return (uint32_t)inotify_rm_watch((int)a,(int)b);
+    case 122:return (uint32_t)ftruncate((int)a,(off_t)b);
+    case 123:case 124:{
+        char *path=(char*)range(a,strlen(string_at(a))+1,1);
+        return (uint32_t)(service==124?mkstemp(path):mkostemp(path,(int)b));
+    }
+    case 126:freelocale(locale_at(a));locales[a-LOCALE_BASE]=NULL;return 0;
     case 100:{
         if(b>1)abort();
         void (*old)(int)=signal((int)a,b?SIG_IGN:SIG_DFL);

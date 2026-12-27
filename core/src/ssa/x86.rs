@@ -495,6 +495,12 @@ impl Builder {
                 }
                 self.write(i, result)?;
             }
+            M::Movmskps
+            | M::Vmovmskps
+            | M::Movmskpd
+            | M::Vmovmskpd
+            | M::Pmovmskb
+            | M::Vpmovmskb => self.sign_mask(i)?,
             M::Pslldq
             | M::Psrldq
             | M::Punpcklbw

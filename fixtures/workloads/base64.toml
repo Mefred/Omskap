@@ -1,0 +1,16 @@
+[[case]]
+name="line wrapping"
+args=["-w8","first"]
+status=0
+
+[[case]]
+name="decode with ignored characters"
+args=["-di"]
+stdin="SGV!sbG8K"
+status=0
+
+[[case]]
+name="invalid alphabet"
+args=["-d"]
+stdin="not*base64"
+status=1

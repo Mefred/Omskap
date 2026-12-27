@@ -1,0 +1,29 @@
+[[case]]
+name = "pipe last lines without trailing newline"
+args = ["-n", "2"]
+stdin = "one\ntwo\nthree"
+pipe = true
+status = 0
+
+[[case]]
+name = "binary suffix of nonseekable input"
+args = ["-c", "9000"]
+stdin_file = "binary"
+pipe = true
+status = 0
+
+[[case]]
+name = "zero records from second"
+args = ["-z", "-n+2"]
+stdin = "red\u0000green\u0000blue\u0000"
+status = 0
+
+[[case]]
+name = "quiet file headers"
+args = ["-q", "-c4", "first", "second"]
+status = 0
+
+[[case]]
+name = "bad count"
+args = ["-n", "bogus"]
+status = 1

@@ -21,5 +21,10 @@ int main(void) {
         _mm256_add_epi16(lo,hi), _mm256_sub_epi16(lo,hi),
         _mm256_mullo_epi16(lo,hi),
     };
-    return write(1, out, sizeof out) != sizeof out;
+    if (write(1, out, sizeof out) != sizeof out) return 3;
+    __m256i delta = _mm256_sub_epi8(lo, hi);
+    int masks[] = { _mm256_movemask_epi8(delta),
+                    _mm256_movemask_ps(_mm256_castsi256_ps(delta)),
+                    _mm256_movemask_pd(_mm256_castsi256_pd(delta)) };
+    return write(1, masks, sizeof masks) != sizeof masks;
 }

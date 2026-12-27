@@ -1709,6 +1709,11 @@ fn hosted_app_coreutils_regression_matrix() -> Result<()> {
         ("uniq", 11),
         ("tee", 11),
         ("tr", 11),
+        ("tail", 13),
+        ("sleep", 11),
+        ("join", 10),
+        ("base64", 11),
+        ("base32", 10),
     ] {
         let dir = tempfile::tempdir()?;
         let mut p = Project::create(

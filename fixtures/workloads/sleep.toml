@@ -1,0 +1,14 @@
+[[case]]
+name = "fractional seconds"
+args = ["0.001s"]
+status = 0
+
+[[case]]
+name = "multiple unit suffixes"
+args = ["0m", "0.0001", "0h"]
+status = 0
+
+[[case]]
+name = "reject negative duration"
+args = ["--", "-1"]
+status = 1

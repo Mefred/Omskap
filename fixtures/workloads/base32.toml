@@ -1,0 +1,10 @@
+[[case]]
+name="binary wrapping"
+args=["-w16", "first"]
+status=0
+
+[[case]]
+name="decode padded block"
+args=["-d"]
+stdin="MZXW6===\n"
+status=0
