@@ -69,8 +69,51 @@ static U append(const char *text){
     cursor+=n;
     return result;
 }
+static void check_flags(U b){
+    if((unsigned)b & ~(O_ACCMODE|O_CREAT|O_EXCL|O_TRUNC|O_APPEND|O_NONBLOCK|O_NOCTTY|O_CLOEXEC|O_NOFOLLOW))abort();
+}
+// No syscall numbers or guest addresses are forwarded to the kernel.
+// The raw Linux ABI returns negative errno without setting libc's errno.
+static void linux_io(U *s,U number,U resume){
+    U a=s[8],b=s[7],c=s[3],d=s[11]; // rdi, rsi, rdx, r10
+    int saved=errno;
+    int64_t result;
+    switch(number){
+    case 0:result=read((int)a,c?range(b,c,1):NULL,c);break;
+    case 1:result=write((int)a,c?range(b,c,0):NULL,c);break;
+    case 2:check_flags(b);result=open(string_at(a),(int)b,(mode_t)c);break;
+    case 3:result=close((int)a);break;
+    case 8:result=lseek((int)a,(off_t)b,(int)c);break;
+    case 17:result=pread((int)a,c?range(b,c,1):NULL,c,(off_t)d);break;
+    case 18:result=pwrite((int)a,c?range(b,c,0):NULL,c,(off_t)d);break;
+    case 60:case 231:_Exit((int)a);
+    case 257:check_flags(c);result=openat((int)a,string_at(b),(int)c,(mode_t)d);break;
+    default:abort();
+    }
+    s[1]=result==-1?(U)-(int64_t)errno:(U)result;
+    errno=saved;
+    s[2]=resume;
+    // R11 receives the user flags. Model the tracked subset and Linux IF.
+    s[12]=0x202 | s[17] | (s[21]<<2) | (s[18]<<6) | (s[19]<<7)
+                | (s[56]<<10) | (s[20]<<11);
+}
 static void init_state(U *s,const U *a){
+#if RAW_ENTRY
+    // Entry stack: argc, argv and envp vectors including terminators,
+    // AT_PAGESZ, then AT_NULL. The actual strings stay in argument storage.
+    U count=a[0]+2;
+    while(load(ARGS+8*(count-1),8))count++;
+    if(count>4096)abort();
+    s[5]=(STACK+65536-8*(count+5)) & ~15ULL;
+    store(s[5],a[0],8);
+    for(U i=0;i<count;i++)store(s[5]+8*(i+1),load(ARGS+8*i,8),8);
+    store(s[5]+8*(count+1),6,8);
+    store(s[5]+8*(count+2),4096,8);
+    store(s[5]+8*(count+3),0,8);
+    store(s[5]+8*(count+4),0,8);
+#else
     s[8]=a[0];s[7]=a[1];s[3]=a[2];s[5]=STACK+65528;s[22]=TLS;
+#endif
 }
 #include <ctype.h>
 static U short_name,slot_optind,slot_opterr,slot_optarg,slot_optopt;
@@ -84,7 +127,7 @@ static U invoke(U *s,unsigned service){
     case 1: result=(U)read((int)a,range(b,c,1),c);break;
     case 2: result=(U)write((int)a,range(b,c,0),c);break;
     case 3:
-        if((unsigned)b & ~(O_ACCMODE|O_CREAT|O_EXCL|O_TRUNC|O_APPEND|O_NONBLOCK|O_NOCTTY|O_CLOEXEC|O_NOFOLLOW))abort();
+        check_flags(b);
         result=(U)open(string_at(a),(int)b,(mode_t)c);break;
     case 4: result=(U)close((int)a);break;
     case 5: result=TLS+128;break;

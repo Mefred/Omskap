@@ -24,7 +24,7 @@ mod unwind;
 
 // Increment when indirect discovery evidence must be recomputed. Old
 // snapshots lack this field and are refreshed on their next scan.
-const INDIRECT_VERSION: u32 = 3;
+const INDIRECT_VERSION: u32 = 4;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Config {
@@ -276,7 +276,7 @@ impl Project {
                     .is_some_and(|limit| limit < self.config.max_instructions)
                     || f.code.iter().any(|i| {
                         (f.indirect_version < INDIRECT_VERSION
-                            && matches!(i.op.as_str(), "Call_rm64" | "Jmp_rm64"))
+                            && matches!(i.op.as_str(), "Call_rm64" | "Jmp_rm64" | "Syscall"))
                             || (i.ip != address && boundaries.contains(&i.ip))
                             || jumps
                                 .get(&i.ip)
@@ -392,14 +392,35 @@ impl Project {
                     }
                     if f.truncated_at.is_some()
                         || jump_rounds >= 16
-                        || !f.code.iter().any(|i| i.op == "Jmp_rm64")
+                        || !f
+                            .code
+                            .iter()
+                            .any(|i| matches!(i.op.as_str(), "Jmp_rm64" | "Syscall"))
                     {
                         break;
                     }
                     let Ok(graph) = ssa::Graph::lift(&f) else {
                         break;
                     };
-                    let targets = graph.jumps(&f, &tables, |ip| at(ip).is_some(), referenced);
+                    let mut targets = graph.jumps(&f, &tables, |ip| at(ip).is_some(), referenced);
+                    if file.format() == object::BinaryFormat::Elf {
+                        let returning = graph
+                            .system_sites()
+                            .into_values()
+                            .filter_map(|(resume, n)| {
+                                (!matches!(n, Some(60 | 231))).then_some(resume)
+                            })
+                            .collect::<BTreeSet<_>>();
+                        for ins in &f.code {
+                            let next = ins.ip + ins.bytes.len() as u64;
+                            if ins.op == "Syscall"
+                                && returning.contains(&next)
+                                && !boundaries.contains(&next)
+                            {
+                                targets.insert(ins.ip, vec![next]);
+                            }
+                        }
+                    }
                     for ins in &mut f.code {
                         if let Some(set) = targets.get(&ins.ip) {
                             for &t in set {

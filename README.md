@@ -39,11 +39,28 @@ In GPUI use **Links** to review dependencies and select the entry for **Auto bui
 
 ![GPUI benchmarking a static GNU cat build on 22 workloads](docs/gnu-cat.png)
 
-**Hosted** finds main through glibc startup, follows direct calls across stripped fragments, binds recognized PLT and RIP-relative GOT calls, and statically links generated SSA code with libc. It needs no original executable at runtime. The bridge translates guest addresses before libc access. It models argc, argv, envp, getenv, errno, a stack guard, open with selected read, create, append and truncate flags, close, read, write, basic character I/O, memory and string operations. See [the adapter list](core/src/ssa/host.rs). Relative relocations initialize .data, .bss, .rodata and .data.rel.ro. The image limit is 16 MiB with a 64 KiB stack and 1 MiB argument and environment area. Heap slots support malloc, calloc, realloc, reallocarray, free and strdup with bounds checks, up to 65,536 live blocks, 16 MiB per block and 64 MiB total. The hosted path allows 256 translated procedures and 50 million block visits. Arbitrary dynamic binding, custom thread storage, constructors, direct Linux I/O syscalls and unresolved indirect transfers remain unsupported.
+**Hosted** finds main through glibc startup or starts at the entry of a freestanding ELF executable, follows direct calls across stripped fragments, binds recognized PLT and RIP-relative GOT calls, and statically links generated SSA code with libc. It needs no original executable at runtime. The bridge translates guest addresses before libc access. It models argc, argv, envp, getenv, errno, a stack guard, open with selected read, create, append and truncate flags, close, read, write, basic character I/O, memory and string operations. See [the adapter list](core/src/ssa/host.rs). Relative relocations initialize .data, .bss, .rodata and .data.rel.ro. The image limit is 16 MiB with a 64 KiB stack and 1 MiB argument and environment area. Heap slots support malloc, calloc, realloc, reallocarray, free and strdup with bounds checks, up to 65,536 live blocks, 16 MiB per block and 64 MiB total. The hosted path allows 256 translated procedures and 50 million block visits. Arbitrary dynamic binding, custom thread storage, constructors and unresolved indirect transfers remain unsupported.
 
 **BOLT** or `bolt DIR` optimizes existing ELF machine code and requires a changed text section. It preserves dynamic dependencies and can leave functions untouched. An optional matching `profile.fdata` in the project enables ExtTSP block ordering. Only unprofiled rewriting was exercised locally.
 
 **Comparison** runs each executable as /app in a separate Bubblewrap namespace with read-only system libraries, a fresh working directory, cleared environment and C locale. Limits include 8 seconds elapsed, 4 CPU seconds, 512 MiB address space and 8 MiB per file. Each trial compares status, stdout, stderr and final regular file contents in the flat work directory. One trial must succeed. Eight default trials cover empty and nonempty stdin, single and multiple files, file plus stdin, missing inputs, recovery and 256 KiB of binary data. Append up to 128 trials with [[case]] entries in cases.toml using name, args, env, stdin, files and optional expected status. See [cat cases](fixtures/workloads/cat.toml). These checks omit file metadata, external effects and untested paths. Toolchain and project files must be trusted.
+
+### Direct Linux I/O from SSA
+
+**Hosted** and **Auto build** support selected Linux x86-64 SYSCALL instructions inside glibc applications and freestanding fixed-address ELF programs. Use **Discover** on older projects, then **Links** to inspect the syscall numbers, resume addresses and terminal blocks. The CLI equivalent for a stripped stream copier is
+
+```sh
+cc -nostdlib -static -s fixtures/raw_io.S -o /tmp/raw-io
+target/debug/omskap-core new /tmp/raw-project /tmp/raw-io
+target/debug/omskap-core links /tmp/raw-project
+target/debug/omskap-core hosted /tmp/raw-project
+```
+
+The translator requires a known service number and checks it again at runtime. It translates read, write, open, openat, close, lseek, pread64, pwrite64, exit and exit_group through typed calls with checked buffers. Returning operations update RAX with the result or negative errno and RCX with the resume address. R11 models the tracked flags and IF. Exact RFLAGS, fault behavior on invalid guest pointers, arbitrary open flags and dynamic syscall numbers are outside this subset. Discovery takes at most 16 rounds of successor expansion per function.
+
+The raw entry path expects ET_EXEC with no .interp or .dynamic, supported .text and data sections and a proven exit. It builds a 16-byte-aligned initial stack with argc, argv, envp, AT_PAGESZ and AT_NULL. The vector limit is 4,096 slots including terminators. The generated executable uses static libc for I/O. The separate **SSA program** emulation workflow still requires exit-only services.
+
+[The copier](fixtures/raw_io.S) passed nine isolated cases at each of O0 and O3, including a 256 KiB pipe, multiple files and missing-file recovery. [The C test](fixtures/sysio.c) passed nine cases each with glibc startup and with a freestanding entry. It checks positioned I/O, file contents, descriptor errors and environment access. The GPUI Links and Auto build workflow was exercised with the copier's eight default cases.
 
 ### GNU coreutils from SSA
 

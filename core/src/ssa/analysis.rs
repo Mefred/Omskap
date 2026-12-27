@@ -87,6 +87,13 @@ impl Graph {
                     .as_ref()
                     .map(|(_, targets)| targets.clone())
                     .unwrap_or_default(),
+                Exit::System { number, resume, .. } if !matches!(vals[number], Some(60 | 231)) => {
+                    // Linux x86-64 SYSCALL overwrites RAX, RCX and R11.
+                    for reg in [1, 2, 12] {
+                        state.remove(&reg);
+                    }
+                    vec![resume]
+                }
                 Exit::System { .. } | Exit::Return(_) => vec![],
             };
             result.insert(ip, vals);
@@ -108,6 +115,23 @@ impl Graph {
             }
         }
         result
+    }
+    pub(crate) fn system_sites(&self) -> BTreeMap<u64, (u64, Option<u64>)> {
+        let constants = std::cell::OnceCell::new();
+        self.blocks
+            .values()
+            .filter_map(|b| {
+                if let Exit::System { number, resume, .. } = b.exit {
+                    let value = constants
+                        .get_or_init(|| self.constants())
+                        .get(&b.address)
+                        .and_then(|v| v[number]);
+                    Some((b.address, (resume, value)))
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
     pub fn call_targets(&self) -> BTreeMap<u64, u64> {
         let constants = self.constants();

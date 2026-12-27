@@ -52,6 +52,7 @@
 
 - [x] GNU cat rebuilt directly from SSA via Auto build and verified in GPUI. All 22 cases passed including binary pipes, option handling, error recovery and CRLF across file boundaries.
 - [x] Seventeen additional GNU coreutils applications statically rebuilt on Debian 13. See the README for the exact 197-case matrix including cat.
+- [x] Shared GPUI and CLI Links report for Linux syscalls and freestanding ELF entry. Hosted reconstruction of selected constant-number I/O operations with checked buffers, negative errno and explicit continuations. Stripped assembly and C programs passed 36 isolated comparisons across optimization and startup variants.
 - [x] Adjacent relative switch tables, guarded enum dispatch, byte and word vector arithmetic, saturating packs and checked string formatting. Tested against stripped applications and dedicated assembly and C fixtures.
 - [x] Selected glibc option, environment, file metadata, buffered I/O and locale services. Exit and comparison callbacks re-enter translated code through checked destinations.
 - [x] Terminal-call inference and backward state liveness across branches and loops. Generated code retains memory effects and complete state at external boundaries.
@@ -68,7 +69,7 @@
 - [ ] Basic validation covers scalar u32 and four-word buffers. SSA validation compares RAX and 256 bytes under bounded deterministic inputs. Hosted process checks depend on selected workloads and a flat filesystem. No general memory, side-effect or resource comparison.
 - [ ] Runtime probes are bounded function emulation. Full process tracing, dynamic loading, arbitrary indirect jumps and path-directed input generation remain open.
 - [ ] SSA handles selected integer and vector operations. Missing forms, multithreading, unaligned atomics, undefined flags, stack unwinding, ABI recovery, custom TLS and general memory mappings limit compilation.
-- [ ] Additional relocations, unresolved imports, raw system calls and full SSA reconstruction of larger utilities such as ls and sort. BOLT preserves parts of the input and its runtime.
+- [ ] Additional relocations, unresolved imports, dynamic syscall numbers, full process initialization and full SSA reconstruction of larger utilities such as ls and sort. BOLT preserves parts of the input and its runtime.
 - [ ] BOLT profile input is wired but untested. Profile collection and compiler-guided tuning remain open.
 
 ## Unimplemented

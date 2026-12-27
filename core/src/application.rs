@@ -489,7 +489,7 @@ pub fn optimize(p: &mut Project, progress: impl FnMut(String) -> bool) -> Result
 /// must never publish a different implementation behind the user's back.
 pub fn automatic(p: &mut Project, mut progress: impl FnMut(String) -> bool) -> Result<String> {
     ensure!(
-        progress("Resolving hosted main and dependencies".into()),
+        progress("Resolving ELF startup and dependencies".into()),
         "Canceled"
     );
     match ssa::host::source(p) {

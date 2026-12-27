@@ -245,6 +245,7 @@ impl Builder {
         let (a, b) = match m {
             M::Inc | M::Dec => (x, self.k(1)),
             M::Neg => (self.k(0), x),
+            _ if i.op0_kind() == K::Register && i.op0_register() == i.op1_register() => (x, x),
             _ => {
                 let y = self.read(i, 1)?;
                 (x, self.trunc(y, w))
@@ -863,6 +864,7 @@ impl Builder {
             }
             M::Syscall => {
                 return Ok(Some(Exit::System {
+                    resume: i.next_ip(),
                     number: self.reg(R::RAX)?,
                     argument: self.reg(R::RDI)?,
                 }));

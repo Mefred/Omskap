@@ -130,7 +130,9 @@ fn emit(text: &mut String, b: &Block) -> Result<()> {
     writeln!(text, "case {}ULL: {{", b.address)?;
     values(text, b, false)?;
     match b.exit {
-        Exit::System { number, argument } => writeln!(
+        Exit::System {
+            number, argument, ..
+        } => writeln!(
             text,
             "  if(v{number}!=60 && v{number}!=231) abort(); return v{argument}&255;"
         )?,

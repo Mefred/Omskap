@@ -1818,3 +1818,95 @@ fn ssa_liveness_eliminates_overwritten_values_across_loop_backedges() -> Result<
     assert_eq!(g.simplify(), 0);
     Ok(())
 }
+
+#[test]
+fn linux_syscall_edges_persist_and_unknown_services_fail_closed() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "raw_io.S");
+    p.discover(|_, _| true)?;
+    let p = Project::open(p.dir)?;
+    let syscalls: Vec<_> = p
+        .data
+        .functions
+        .values()
+        .flat_map(|f| &f.code)
+        .filter(|i| i.op == "Syscall")
+        .collect();
+    assert_eq!(syscalls.len(), 5);
+    let links = omskap_core::link::report(&p)?;
+    assert!(
+        links.contains("process entry")
+            && links.contains("257 openat • resume")
+            && links.contains("231 exit_group • terminal"),
+        "{links}"
+    );
+    assert_eq!(
+        syscalls.iter().filter(|i| i.successors.is_empty()).count(),
+        1
+    );
+    for i in syscalls.iter().filter(|i| !i.successors.is_empty()) {
+        assert_eq!(i.successors, [i.ip + i.bytes.len() as u64]);
+    }
+    let (_dir, mut p) = build_fixture(false, "nonexit.S");
+    p.discover(|_, _| true)?;
+    let err = omskap_core::ssa::host::source(&p).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("Unsupported Linux syscall"),
+        "{err:#}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Linux user namespaces and bubblewrap"]
+fn hosted_app_syscalls_across_bare_entry_and_glibc_startup() -> Result<()> {
+    for bare in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("sysio");
+        let mut cc = Command::new("gcc");
+        if bare {
+            cc.args(["-DBARE", "-nostdlib", "-static"]);
+        }
+        assert!(
+            cc.args([
+                "-O2",
+                "-fno-builtin",
+                "-fno-stack-protector",
+                "-s",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/sysio.c"),
+                "-o"
+            ])
+            .arg(&input)
+            .status()?
+            .success()
+        );
+        let mut p = Project::create(dir.path().join("project"), &input)?;
+        p.discover(|_, _| true)?;
+        fs::write(
+            p.dir.join("cases.toml"),
+            "[[case]]\nname='env'\nenv={X_SAMPLE='value'}\nstatus=0\n",
+        )?;
+        let report = omskap_core::application::automatic(&mut p, |_| true)?;
+        assert!(
+            report.starts_with("hosted-")
+                && report.contains("9 isolated cases passed")
+                && report.contains("14 err bytes"),
+            "{report}"
+        );
+    }
+    let (_dir, mut p) = build_fixture(false, "raw_io.S");
+    p.discover(|_, _| true)?;
+    fs::write(
+        p.dir.join("cases.toml"),
+        "[[case]]\nname='pipe'\npipe=true\nstdin_file='binary'\nstatus=0\n",
+    )?;
+    for optimize in [false, true] {
+        p.config.optimize = optimize;
+        let report = omskap_core::ssa::host::rebuild(&mut p, |_| true)?;
+        assert!(
+            report.contains("9 isolated cases passed")
+                && report.contains("pipe • exit 0 • 262144 out"),
+            "{report}"
+        );
+    }
+    Ok(())
+}

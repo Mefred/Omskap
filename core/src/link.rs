@@ -171,17 +171,49 @@ pub fn report(p: &Project) -> Result<String> {
         ));
     }
     let links = Links::parse(&file)?;
-    let main = links
-        .main(p)
-        .map(|v| format!("{v:x}"))
-        .unwrap_or_else(|e| format!("{e}"));
+    let startup = if ssa::host::raw_entry(&file) {
+        format!("process entry {:x}", file.entry())
+    } else {
+        links
+            .main(p)
+            .map(|v| format!("main {v:x}"))
+            .unwrap_or_else(|e| format!("{e}"))
+    };
     let mut report = format!(
-        "ELF • main {main}\n{} dynamic slots • {} PLT stubs • {} local relocations • {} other\n",
+        "ELF • {startup}\n{} dynamic slots • {} PLT stubs • {} local relocations • {} other\n",
         links.slots.len(),
         links.stubs.len(),
         links.relative.len(),
         links.other.len()
     );
+    for f in p
+        .data
+        .functions
+        .values()
+        .filter(|f| f.code.iter().any(|i| i.op == "Syscall"))
+    {
+        let Ok(g) = ssa::Graph::lift(f) else {
+            report += &format!(
+                "{:x}  syscall analysis unavailable (incomplete lift)\n",
+                f.address
+            );
+            continue;
+        };
+        for (block, (resume, number)) in g.system_sites() {
+            let detail = match number {
+                Some(id) => match ssa::host::kernel_service(id) {
+                    Some(name) if matches!(id, 60 | 231) => format!("{id} {name} • terminal"),
+                    Some(name) if g.blocks.contains_key(&resume) => {
+                        format!("{id} {name} • resume {resume:x}")
+                    }
+                    Some(name) => format!("{id} {name} • missing continuation"),
+                    None => format!("{id} • unsupported"),
+                },
+                None => "unknown number • unsupported".into(),
+            };
+            report += &format!("block {block:x}  syscall {detail}\n");
+        }
+    }
     for (&addr, name) in &links.slots {
         let support = if name == "__libc_start_main" {
             "entry"

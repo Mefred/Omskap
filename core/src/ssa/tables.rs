@@ -181,6 +181,12 @@ impl Graph {
                     }
                     targets.clone()
                 }
+                Exit::System { resume, .. } => {
+                    for reg in [1, 2, 12] {
+                        state.remove(&reg);
+                    }
+                    vec![resume]
+                }
                 Exit::Jump(t) => vec![t],
                 Exit::Branch {
                     taken, otherwise, ..

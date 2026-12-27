@@ -79,7 +79,9 @@ impl Block {
     fn roots(&mut self, mut visit: impl FnMut(&mut Id)) {
         self.outputs.values_mut().for_each(&mut visit);
         match &mut self.exit {
-            Exit::System { number, argument } => {
+            Exit::System {
+                number, argument, ..
+            } => {
                 visit(number);
                 visit(argument);
             }
@@ -180,9 +182,9 @@ impl Transfer {
             }
             _ => {
                 match b.exit {
-                    Exit::System { number, argument } => {
-                        required |= dependencies[number] | dependencies[argument]
-                    }
+                    Exit::System {
+                        number, argument, ..
+                    } => required |= dependencies[number] | dependencies[argument],
                     Exit::Call { target: id, .. } | Exit::Return(id) | Exit::Indirect(id) => {
                         required |= dependencies[id]
                     }

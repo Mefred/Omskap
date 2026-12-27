@@ -288,7 +288,7 @@ fn lift(
     let destinations = f
         .code
         .iter()
-        .filter(|i| i.op == "Jmp_rm64" && !i.successors.is_empty())
+        .filter(|i| matches!(i.op.as_str(), "Jmp_rm64" | "Syscall") && !i.successors.is_empty())
         .map(|i| (i.ip, i.successors.clone()))
         .collect::<BTreeMap<_, _>>();
     f.code.clear();
@@ -323,6 +323,16 @@ fn lift(
         let next = i.next_ip();
         let flow = i.flow_control();
         let mut successors = match flow {
+            Flow::Call if i.mnemonic() == iced_x86::Mnemonic::Syscall => {
+                if destinations
+                    .get(&pc)
+                    .is_some_and(|targets| targets.contains(&next))
+                {
+                    vec![next]
+                } else {
+                    vec![]
+                }
+            }
             Flow::Next | Flow::Call | Flow::IndirectCall => vec![next],
             Flow::UnconditionalBranch => vec![i.near_branch_target()],
             Flow::ConditionalBranch => vec![i.near_branch_target(), next],
@@ -380,15 +390,44 @@ fn lift(
             );
             block.values[id].op = Op::Const(key);
         }
-        ensure!(
-            !matches!(block.exit, Exit::System { .. }),
-            "Raw system transfer in hosted program"
-        );
+    }
+    for (block, (resume, n)) in g.system_sites() {
+        match n {
+            Some(60 | 231) => (),
+            Some(id) if kernel_service(id).is_some() => ensure!(
+                g.blocks.contains_key(&resume),
+                "Missing syscall continuation at {resume:x}. Run discovery"
+            ),
+            _ => bail!("Unsupported Linux syscall {n:?} in block {block:x}"),
+        }
     }
     if p.config.optimize {
         g.simplify();
     }
     Ok(g)
+}
+
+pub(crate) fn raw_entry(file: &object::File<'_>) -> bool {
+    file.kind() == object::ObjectKind::Executable
+        && file.section_by_name(".interp").is_none()
+        && file.section_by_name(".dynamic").is_none()
+}
+
+// Linux x86-64 numbers only. Each entry has a typed translation in host.c.
+pub(crate) fn kernel_service(number: u64) -> Option<&'static str> {
+    Some(match number {
+        0 => "read",
+        1 => "write",
+        2 => "open",
+        3 => "close",
+        8 => "lseek",
+        17 => "pread64",
+        18 => "pwrite64",
+        60 => "exit",
+        231 => "exit_group",
+        257 => "openat",
+        _ => return None,
+    })
 }
 
 pub fn source(p: &Project) -> Result<String> {
@@ -399,7 +438,8 @@ pub fn source(p: &Project) -> Result<String> {
     let input = p.input()?;
     let file = object::File::parse(&*input)?;
     let links = Links::parse(&file)?;
-    let root = links.main(p)?;
+    let raw = raw_entry(&file);
+    let root = if raw { file.entry() } else { links.main(p)? };
     ensure!(
         !file
             .sections()
@@ -453,8 +493,18 @@ pub fn source(p: &Project) -> Result<String> {
             }
         }
     }
+    if raw {
+        ensure!(
+            graphs.values().any(|g| g
+                .system_sites()
+                .into_values()
+                .any(|(_, n)| matches!(n, Some(60 | 231)))),
+            "No proven process exit"
+        );
+    }
+    let raw_entry = u8::from(raw);
     let mut text = format!(
-        "#define _GNU_SOURCE\n#define HOSTED 1\n#define PROCESS 0\n{}\n{}\n{}\n{}\n",
+        "#define RAW_ENTRY {raw_entry}\n#define _GNU_SOURCE\n#define HOSTED 1\n#define PROCESS 0\n{}\n{}\n{}\n{}\n",
         include_str!("runtime.c"),
         include_str!("stdio.c"),
         include_str!("host.c"),
@@ -498,7 +548,7 @@ pub fn source(p: &Project) -> Result<String> {
 
 pub fn rebuild(p: &mut Project, mut update: impl FnMut(String) -> bool) -> Result<String> {
     ensure!(
-        update("Lifting main and binding ELF imports".into()),
+        update("Lifting application and binding ELF dependencies".into()),
         "Canceled"
     );
     let code = source(p)?;

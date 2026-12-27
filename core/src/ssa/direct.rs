@@ -19,10 +19,22 @@ pub(super) fn emit(
 ) -> Result<bool> {
     let bound = |t: &u64| graphs.contains_key(t) || imports.is_some_and(|m| m.contains_key(t));
     let mut targets = BTreeMap::new();
+    let mut services = BTreeMap::new();
     for g in graphs.values() {
         let constants = g.constants();
         for b in g.blocks.values() {
             match b.exit {
+                Exit::System { number, .. } if imports.is_some() => {
+                    let id = constants
+                        .get(&b.address)
+                        .and_then(|v| v[number])
+                        .context("Unknown syscall after optimization")?;
+                    ensure!(
+                        host::kernel_service(id).is_some(),
+                        "Unsupported syscall {id}"
+                    );
+                    services.insert((g.entry, b.address), id);
+                }
                 Exit::Call { target, .. } => {
                     let choices = constants
                         .get(&b.address)
@@ -112,7 +124,21 @@ pub(super) fn emit(
                     )?;
                 }
                 Exit::Return(id) => writeln!(text, "return v{id};")?,
-                Exit::System { number, argument } => writeln!(
+                Exit::System { number, resume, .. } if imports.is_some() => {
+                    let id = services[&(g.entry, b.address)];
+                    writeln!(
+                        text,
+                        "if(v{number}!={id}ULL)abort(); linux_io(s,{id}ULL,{resume}ULL);"
+                    )?;
+                    if g.blocks.contains_key(&resume) {
+                        writeln!(text, "goto b{resume};")?;
+                    } else {
+                        text.push_str("abort();\n");
+                    }
+                }
+                Exit::System {
+                    number, argument, ..
+                } => writeln!(
                     text,
                     "if(v{number}!=60 && v{number}!=231) abort(); s[1]=v{argument}&255; return STOP;"
                 )?,
