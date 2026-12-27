@@ -2,7 +2,11 @@
 //! candidate outside a fresh namespace. Compiler processes are trusted tools.
 use super::*;
 use object::ObjectSection;
-use std::{os::unix::fs::PermissionsExt, process::Command, time::Instant};
+use std::{
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    process::Command,
+    time::Instant,
+};
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -14,6 +18,7 @@ struct Trial {
     stdin_file: Option<String>,
     env: BTreeMap<String, String>,
     files: BTreeMap<String, String>,
+    symlinks: BTreeMap<String, String>,
     status: Option<i32>,
 }
 #[derive(Deserialize)]
@@ -27,7 +32,13 @@ struct Observation {
     status: i32,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
-    files: BTreeMap<String, Vec<u8>>,
+    files: BTreeMap<String, FileState>,
+}
+#[derive(PartialEq, Debug)]
+enum FileState {
+    Regular(Vec<u8>),
+    Symlink(PathBuf),
+    Hardlink(String),
 }
 fn workload(p: &Project) -> Result<Vec<Trial>> {
     let path = p.dir.join("cases.toml");
@@ -78,6 +89,13 @@ fn parse_cases(input: Option<&str>) -> Result<Vec<Trial>> {
             ensure!(
                 t.files.keys().all(|name| plain(name)),
                 "Expected plain filename"
+            );
+            ensure!(
+                t.symlinks.iter().all(|(name, target)| plain(name)
+                    && plain(target)
+                    && !matches!(name.as_str(), "first" | "second" | "binary")
+                    && !t.files.contains_key(name)),
+                "Expected new symlink name and plain relative target"
             );
             if let Some(name) = &t.stdin_file {
                 ensure!(
@@ -145,6 +163,10 @@ fn isolated(executable: &Path, trial: &Trial) -> Result<(Observation, u128)> {
             "Expected plain filename"
         );
         fs::write(work.join(name), body)?;
+    }
+    // Only create links after every regular input file has been written.
+    for (name, target) in &trial.symlinks {
+        symlink(target, work.join(name))?;
     }
     let input = dir.path().join("in");
     let output = dir.path().join("out");
@@ -261,27 +283,7 @@ fn isolated(executable: &Path, trial: &Trial) -> Result<(Observation, u128)> {
         "Process or isolation error ({status}): {}",
         String::from_utf8_lossy(&stderr[..stderr.len().min(256)])
     );
-    let mut files = BTreeMap::new();
-    let mut size = 0;
-    for entry in fs::read_dir(&work)? {
-        let entry = entry?;
-        ensure!(
-            entry.file_type()?.is_file(),
-            "Only regular output files supported"
-        );
-        size += entry.metadata()?.len();
-        ensure!(
-            size <= 16 * 1024 * 1024 && files.len() < 128,
-            "Too much file output"
-        );
-        files.insert(
-            entry
-                .file_name()
-                .into_string()
-                .map_err(|_| anyhow::anyhow!("Invalid filename"))?,
-            fs::read(entry.path())?,
-        );
-    }
+    let files = observe_files(&work)?;
     Ok((
         Observation {
             status,
@@ -294,6 +296,46 @@ fn isolated(executable: &Path, trial: &Trial) -> Result<(Observation, u128)> {
         },
         elapsed,
     ))
+}
+
+// Inodes differ between namespaces. Canonicalize each hard-link group
+// by its lexicographically first name and never dereference symlinks.
+fn observe_files(work: &Path) -> Result<BTreeMap<String, FileState>> {
+    let mut files = BTreeMap::new();
+    let mut inodes = BTreeMap::<_, String>::new();
+    let mut names = BTreeSet::new();
+    for entry in fs::read_dir(work)? {
+        ensure!(names.len() < 128, "Too many output files");
+        names.insert(
+            entry?
+                .file_name()
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("Invalid filename"))?,
+        );
+    }
+    let mut size = 0u64;
+    for name in names {
+        let path = work.join(&name);
+        let info = fs::symlink_metadata(&path)?;
+        let state = if info.is_symlink() {
+            FileState::Symlink(fs::read_link(path)?)
+        } else {
+            ensure!(info.is_file(), "Unsupported output file type");
+            match inodes.entry((info.dev(), info.ino())) {
+                std::collections::btree_map::Entry::Occupied(e) => {
+                    FileState::Hardlink(e.get().clone())
+                }
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(name.clone());
+                    size = size.saturating_add(info.len());
+                    ensure!(size <= 16 * 1024 * 1024, "Too much file output");
+                    FileState::Regular(fs::read(path)?)
+                }
+            }
+        };
+        files.insert(name, state);
+    }
+    Ok(files)
 }
 
 pub(crate) fn snapshot(p: &Project, dir: &Path) -> Result<PathBuf> {
@@ -579,6 +621,33 @@ fn rewrite(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compare_link_identity_without_following_targets() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        fs::write(&a, b"same")?;
+        fs::write(&b, b"same")?;
+        let regular = observe_files(dir.path())?;
+        fs::remove_file(&a)?;
+        fs::hard_link(&b, &a)?;
+        let linked = observe_files(dir.path())?;
+        assert_ne!(regular, linked);
+        assert_eq!(linked["b"], FileState::Hardlink("a".into()));
+        fs::remove_file(&a)?;
+        symlink("b", &a)?;
+        let symbolic = observe_files(dir.path())?;
+        assert_ne!(regular, symbolic);
+        assert_ne!(linked, symbolic);
+        fs::remove_file(&a)?;
+        symlink("../missing", &a)?;
+        assert_eq!(
+            observe_files(dir.path())?["a"],
+            FileState::Symlink("../missing".into())
+        );
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires bubblewrap and LLVM BOLT"]
     fn rewritten_cat_matches_and_rejection_preserves_publication() -> Result<()> {

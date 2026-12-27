@@ -1,0 +1,18 @@
+[[case]]
+name="regular expression separators"
+args=["-r","-s","[0-9]+"]
+stdin="first12second3third456"
+status=0
+
+[[case]]
+name="temporary spool from pipe"
+args=["-b","-s",":"]
+env={TMPDIR="/work"}
+stdin="red:blue:green"
+pipe=true
+status=0
+
+[[case]]
+name="malformed separator"
+args=["-r","-s","["]
+status=1

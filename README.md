@@ -43,7 +43,7 @@ In GPUI use **Links** to review dependencies and select the entry for **Auto bui
 
 **BOLT** or `bolt DIR` optimizes existing ELF machine code and requires a changed text section. It preserves dynamic dependencies and can leave functions untouched. An optional matching `profile.fdata` in the project enables ExtTSP block ordering. Only unprofiled rewriting was exercised locally.
 
-**Comparison** runs each executable as /app in a separate Bubblewrap namespace with read-only system libraries, a fresh working directory, cleared environment and C locale. Limits include 8 seconds elapsed, 4 CPU seconds, 512 MiB address space and 8 MiB per file. Each trial compares status, stdout, stderr and final regular file contents in the flat work directory. One trial must succeed. Eight default trials cover empty and nonempty stdin, single and multiple files, file plus stdin, missing inputs, recovery and 256 KiB of binary data. Append up to 128 trials with [[case]] entries in cases.toml using name, args, env, stdin, files and optional expected status. See [cat cases](fixtures/workloads/cat.toml). These checks omit file metadata, external effects and untested paths. Toolchain and project files must be trusted.
+**Comparison** runs each executable as /app in a separate Bubblewrap namespace with read-only system libraries, a fresh working directory, cleared environment and C locale. Limits include 8 seconds elapsed, 4 CPU seconds, 512 MiB address space and 8 MiB per file. Each trial compares status, stdout, stderr and the final files, hard-link groups and symbolic link targets in the flat work directory. One trial must succeed. Eight default trials cover empty and nonempty stdin, single and multiple files, file plus stdin, missing inputs, recovery and 256 KiB of binary data. Append up to 128 trials with [[case]] entries in cases.toml using name, args, env, stdin, files and optional expected status. See [cat cases](fixtures/workloads/cat.toml). These checks omit file metadata, external effects and untested paths. Toolchain and project files must be trusted.
 
 ### Direct Linux I/O from SSA
 
@@ -64,7 +64,7 @@ The raw entry path expects ET_EXEC with no .interp or .dynamic, supported .text 
 
 ### GNU coreutils from SSA
 
-The Debian 13 GNU coreutils 9.7 builds below passed **262 isolated comparisons across 24 static rebuilds**. Omskap compiled the reachable SSA and linked Linux libc. It did not embed the input executable. The regression tests check that .interp and .dynamic are absent. They cover the installed versions and selected workloads only. A different distribution or compiler can change the required instructions, imports and startup sequence.
+The Debian 13 GNU coreutils 9.7 builds below passed **315 isolated comparisons across 29 static rebuilds**. Omskap compiled the reachable SSA and linked Linux libc. It did not embed the input executable. The regression tests check that .interp and .dynamic are absent. They cover the installed versions and selected workloads only. A different distribution or compiler can change the required instructions, imports and startup sequence.
 
 | Program | Input SHA-256 prefix | Cases | Examples |
 | --- | --- | ---: | --- |
@@ -83,6 +83,11 @@ The Debian 13 GNU coreutils 9.7 builds below passed **262 isolated comparisons a
 | sleep | 0637e6d47579 | 11 | Fractional durations, unit parsing and invalid intervals |
 | join | 8886a23cb436 | 10 | Duplicate keys, unmatched rows and case folding |
 | tsort | 5df9dff9e48e | 10 | Dependency diamond and cycle diagnostics |
+| tac | 995cb01180b9 | 11 | Reverse regex searches, malformed patterns and pipe spooling |
+| nl | 65b5cf1b0e28 | 11 | Regex filtering, numbering widths and invalid syntax |
+| fmt | 6978518e8576 | 10 | Wrapping and split-only mode |
+| readlink | 1dcaf494f4de | 11 | NUL output, chains and cyclic links |
+| realpath | 43708156c686 | 10 | Canonical paths and missing targets |
 | base64 | d366e0e50248 | 11 | Wrapping, decode and malformed input |
 | base32 | 8231d307e288 | 10 | Wrapping and padded decode |
 | comm | bf9159463e1c | 10 | Sorted inputs and common lines |
@@ -97,13 +102,15 @@ The paste, uniq, tee and tr static builds passed the same 43 cases at both O0 an
 
 New projects allow 4,096 instructions per function. Older projects may need max_instructions raised in project.toml and a fresh Discover for large routines such as tail main. The tail and sleep suites passed at both O0 and O3. Follow mode and timing accuracy are unverified.
 
-The default suite uses disposable files. It checks output contents and names, excluding hard-link identity and other metadata. Passing these trials does not establish equivalence for every invocation. The rebuilt executables run with normal process privileges when launched directly. Use Omskap's isolated comparison for tests.
+The default suite uses disposable files. It compares each hard-link group by name across the two isolated runs and reads symlink targets without following them. Ownership, timestamps and file modes are outside the comparison. Passing these trials does not establish equivalence for every invocation. The rebuilt executables run with normal process privileges when launched directly. Use Omskap's isolated comparison for tests.
 
 [The Linux runtime](core/src/ssa/libc.c) maps selected glibc services, including getopt and getopt_long, option globals, environ, fstat, descriptor operations, locale queries and translated callbacks for exit handlers and qsort. The runtime translates up to 256 poll descriptors, supports default and ignored signal dispositions, accepts null-buffer setvbuf and implements a restricted integer and string format language for sprintf and snprintf including fortified variants. Terminal-call analysis checks ELF unwind frame ends and follows branches and loops to avoid decoding padding after functions that cannot return. Callbacks can enter only generated procedures selected from discovered code addresses. The runtime supports up to 64 exit handlers, 16 nested callbacks and 4,096 arguments for option parsing. It expects the x86-64 glibc ABI. Locale behavior outside the tested C locale, arbitrary FILE internals, custom initialization and arbitrary callback signatures remain unsupported.
 
+[GNU regex translation](core/src/ssa/regex.c) keeps up to 64 compiled expressions in host storage. It translates re_compile_pattern and re_search, including backward search, the re_syntax_options copy relocation and signed capture offsets. The guest receives opaque tokens. Pattern text is limited to 1 MiB and searches to 1,022 subexpressions. Custom translation tables, externally supplied compiled buffers and general POSIX regex APIs remain unsupported. Both tac and nl passed the suites at O0 and O3.
+
 ### Repeat a comparison
 
-Use **Load cases** at the ELF entry or `omskap-core cases DIR FILE` to validate and replace the project's additional TOML trials. `omskap-core cases DIR` lists the active workload. Set `pipe = true` to connect both standard input and standard output to real pipes. `stdin_file = "binary"` feeds the 256 KiB binary fixture. A trial can instead name another file in its flat work directory. Pipe I/O runs concurrently with bounded output. See [the cat workload](fixtures/workloads/cat.toml).
+Use **Load cases** at the ELF entry or `omskap-core cases DIR FILE` to validate and replace the project's additional TOML trials. `omskap-core cases DIR` lists the active workload. Set `pipe = true` to connect both standard input and standard output to real pipes. `stdin_file = "binary"` feeds the 256 KiB binary fixture. A trial can instead name another regular file in its flat work directory. Add a symbolic link with `symlinks = { alias = "first" }`. Both names must be plain filenames and link names must be unused. See [readlink cases](fixtures/workloads/readlink.toml). Pipe I/O runs concurrently with bounded output. See [the cat workload](fixtures/workloads/cat.toml).
 
 **Benchmark** repeats every case three times against the last published application for the selected profile. The CLI accepts 1–15 repetitions. A new build records its artifact hash. Benchmarking checks that hash, snapshots the artifact, alternates execution order and compares every repetition before reporting medians. Workload and artifact digests are saved with the report. Rebuild once if an older project has no recorded digest. Each number includes namespace and process startup. For even sample counts, the median averages the middle pair.
 
@@ -198,7 +205,9 @@ Local Linux samples with default discovery limits gave the following results. Ha
 | tr | 38ae5272952e | 185 | 184 | 140 |
 | ls | 833d6f9cf3ed | 443 | 441 | 299 |
 | cat | 8a5c20c3400a | 175 | 174 | 130 |
-| sort | 4bf4f14424fa | 381 | 378 | 253 |
+| sort | 4bf4f14424fa | 383 | 380 | 255 |
+| tail | ca27a636110b | 270 | 269 | 186 |
+| tsort | 5df9dff9e48e | 174 | 173 | 128 |
 
 These counts describe the instructions reached by discovery. Even a complete lift can depend on unavailable imports, TLS, process startup or other runtime state. GNU cat now passes the hosted tests. The tested ls and sort builds still rely on binary rewriting.
 

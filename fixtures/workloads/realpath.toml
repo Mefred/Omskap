@@ -1,0 +1,11 @@
+[[case]]
+name="follow symbolic chain"
+args=["-e","alias"]
+symlinks={alias="intermediate",intermediate="first"}
+status=0
+
+[[case]]
+name="dangling target"
+args=["-e","link"]
+symlinks={link="nowhere"}
+status=1

@@ -1674,6 +1674,9 @@ fn workload_import_validates_before_replacing_project_cases() -> Result<()> {
         "case=[]",
         "[[case]]\nname='bad'\nstdin_file='../input.bin'",
         "[[case]]\nname='bad'\nunknown_key=1",
+        "[[case]]\nname='bad'\nsymlinks={bad='../outside'}",
+        "[[case]]\nname='bad'\nsymlinks={first='second'}",
+        "[[case]]\nname='bad'\nsymlinks={alias='second'}\nfiles={alias='text'}",
     ] {
         fs::write(&path, invalid)?;
         if invalid == "case=[]" {
@@ -1715,6 +1718,11 @@ fn hosted_app_coreutils_regression_matrix() -> Result<()> {
         ("base64", 11),
         ("base32", 10),
         ("tsort", 10),
+        ("tac", 11),
+        ("nl", 11),
+        ("fmt", 10),
+        ("readlink", 11),
+        ("realpath", 10),
     ] {
         let dir = tempfile::tempdir()?;
         let mut p = Project::create(

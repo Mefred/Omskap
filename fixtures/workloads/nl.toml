@@ -1,0 +1,16 @@
+[[case]]
+name="number matching records"
+args=["-bp^[ab]","-v5","-i2"]
+stdin="a line\nother\nb line\n"
+status=0
+
+[[case]]
+name="number blank records"
+args=["-ba","-s:","-w2"]
+stdin="x\n\ny\n"
+status=0
+
+[[case]]
+name="bad pattern"
+args=["-bp["]
+status=1

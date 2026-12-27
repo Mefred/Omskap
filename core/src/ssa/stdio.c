@@ -69,11 +69,22 @@ static int render_format(U *s,FILE *out,unsigned index,U fmt,U list){
             ++total;
             continue;
         }
-        int zero=*p=='0',width=0,precision=-1;
+        int left=0,zero=0,width=0,precision=-1;
+        while(*p=='-' || *p=='0'){
+            if(*p=='-')left=1;
+            else zero=1;
+            p++;
+        }
+        if(*p=='*'){
+            p++;
+            width=(int)next_arg(s,&index,list);
+            if(width>4096 || width < -4096)abort();
+        }else
         while(*p>='0' && *p<='9'){
             width=width*10+(*p++-'0');
             if(width>4096)abort();
         }
+        if(left && width>0)width=-width;
         if(*p=='.'){
             p++;
             if(*p=='*'){

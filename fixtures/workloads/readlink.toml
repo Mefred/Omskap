@@ -1,0 +1,17 @@
+[[case]]
+name="link and dangling link"
+args=["-z","alias","dangling"]
+symlinks={alias="first",dangling="missing"}
+status=0
+
+[[case]]
+name="canonicalize multi-hop"
+args=["-f","outer"]
+symlinks={outer="inner",inner="second"}
+status=0
+
+[[case]]
+name="reject cycle"
+args=["-e","loop"]
+symlinks={loop="back",back="loop"}
+status=1

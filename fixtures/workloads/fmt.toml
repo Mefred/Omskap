@@ -1,0 +1,11 @@
+[[case]]
+name="paragraph wrapping"
+args=["-w16"]
+stdin="A short paragraph\nwith more than one line.\n\nAnother here.\n"
+status=0
+
+[[case]]
+name="split only"
+args=["-s","-w12"]
+stdin="alpha beta gamma delta\nend\n"
+status=0

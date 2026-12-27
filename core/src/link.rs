@@ -39,6 +39,7 @@ impl Links {
                                         | "program_invocation_short_name"
                                         | "__environ"
                                         | "environ"
+                                        | "re_syntax_options"
                                         | "optarg"
                                 ) | (4, "optind" | "opterr" | "optopt")
                             ) {

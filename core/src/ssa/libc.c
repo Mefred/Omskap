@@ -261,6 +261,41 @@ static U extended_service(U *s,unsigned service){
         return file?c:0;
     }
     case 99:return TLS+176;
+    case 127:return compile_pattern(a,b,c);
+    case 128:return search_pattern(a,b,(int)c,(int)d,(int)e,f);
+    case 129:{
+        regex_t *r=pattern_at(a);
+        regfree(r);
+        *r=(regex_t){0};
+        store(a,0,8);
+        return 0;
+    }
+    case 130:
+        if(c>d)abort();
+        if(c)memmove(range(a,c,1),range(b,c,0),c);
+        return a;
+    case 131:
+        if(c)memcpy(range(a,c,1),range(b,c,0),c);
+        return a+c;
+    case 132:{
+        if(a)return getcwd((char*)range(a,b,1),b)?a:0;
+        if(b>16777216)abort();
+        char *path=getcwd(NULL,b);
+        if(!path)return 0;
+        U n=strlen(path)+1;
+        U dst=resize_block(0,b?b:n,1,0);
+        if(dst)memcpy(range(dst,n,1),path,n);
+        free(path);
+        return dst;
+    }
+    case 133:return (uint32_t)faccessat((int)a,string_at(b),(int)c,(int)d);
+    case 134:{
+        U n=0;
+        while(n<b && load(a+n,1))n++;
+        return n;
+    }
+    case 135:return (uint32_t)wcwidth((wchar_t)a);
+    case 136:return iswcntrl((wint_t)a);
     case 108:return (uint32_t)raise((int)a);
     case 109:return (uint32_t)isatty((int)a);
     case 110:case 111:{

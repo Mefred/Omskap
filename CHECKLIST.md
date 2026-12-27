@@ -51,7 +51,9 @@
 - [x] Streaming SQLite coverage and parallel lifting with deterministic report aggregation. Measured memory and timing on a 4,096-candidate Python snapshot.
 
 - [x] GNU cat rebuilt directly from SSA via Auto build and verified in GPUI. All 22 cases passed including binary pipes, option handling, error recovery and CRLF across file boundaries.
-- [x] Twenty-three additional GNU coreutils applications statically rebuilt on Debian 13. See the README for the exact 262-case matrix including cat.
+- [x] Twenty-eight additional GNU coreutils applications statically rebuilt on Debian 13. See the README for the exact 315-case matrix including cat.
+- [x] GNU pattern compilation and search with translated captures. Tested forward and reverse search, syntax errors and piped input.
+- [x] Symbolic link inputs, non-following target comparison and hard-link group comparison. Negative tests distinguish regular, hard-linked and symbolic files with identical content.
 - [x] Interprocedural callback argument propagation through SysV registers, including recursive calls and indirect tail jumps. GNU tsort passed ten cases, and a stripped assembly test verifies both edges after reopening.
 - [x] SSE and AVX sign masks, double returns through XMM0, selected locale and file services. Tests include fractional time parsing and a 9,000-byte suffix read through a pipe.
 - [x] Shared GPUI and CLI Links report for Linux syscalls and freestanding ELF entry. Hosted reconstruction of selected constant-number I/O operations with checked buffers, negative errno and explicit continuations. Stripped assembly and C programs passed 36 isolated comparisons across optimization and startup variants.

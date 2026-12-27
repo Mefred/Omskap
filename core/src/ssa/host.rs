@@ -141,6 +141,16 @@ pub(crate) fn adapter(name: &str) -> Option<u8> {
         "mkstemp" => 124,
         "secure_getenv" => 125,
         "freelocale" => 126,
+        "re_compile_pattern" => 127,
+        "re_search" => 128,
+        "regfree" => 129,
+        "__memmove_chk" => 130,
+        "mempcpy" => 131,
+        "getcwd" => 132,
+        "faccessat" => 133,
+        "strnlen" => 134,
+        "wcwidth" => 135,
+        "iswcntrl" => 136,
         _ => return None,
     })
 }
@@ -155,6 +165,13 @@ fn memory(text: &mut String, file: &object::File<'_>, links: &Links) -> Result<(
             "stderr" => "STREAM_BASE+2*STREAM_STEP",
             "__progname" | "program_invocation_short_name" => "short_name",
             "__progname_full" | "program_invocation_name" => "load(ARGS,8)",
+            "re_syntax_options" => {
+                writeln!(
+                    text,
+                    "slot_syntax={addr};store(slot_syntax,re_syntax_options,8);"
+                )?;
+                continue;
+            }
             "optind" | "opterr" | "optarg" | "optopt" => {
                 writeln!(text, "slot_{name}={addr};")?;
                 continue;
@@ -541,7 +558,7 @@ pub fn source(p: &Project) -> Result<String> {
         include_str!("runtime.c"),
         include_str!("stdio.c"),
         include_str!("host.c"),
-        include_str!("libc.c")
+        concat!(include_str!("regex.c"), "\n", include_str!("libc.c"))
     );
     memory(&mut text, &file, &links)?;
     for (&addr, name) in &imports {
