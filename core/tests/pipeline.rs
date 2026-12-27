@@ -1996,18 +1996,31 @@ fn hosted_app_guarded_rejects_reached_gaps_without_replacing_artifacts() -> Resu
 #[test]
 #[ignore = "requires Debian GNU coreutils 9.7 and bubblewrap"]
 fn hosted_app_guarded_ls_from_relocated_comparators() -> Result<()> {
+    check_guarded_utility(
+        "/usr/bin/ls",
+        include_str!("../../fixtures/workloads/ls.toml"),
+    )
+}
+
+#[test]
+#[ignore = "requires Debian GNU coreutils 9.7 and bubblewrap"]
+fn hosted_app_guarded_sort() -> Result<()> {
+    check_guarded_utility(
+        "/usr/bin/sort",
+        include_str!("../../fixtures/workloads/sort.toml"),
+    )
+}
+
+fn check_guarded_utility(program: &str, workload: &str) -> Result<()> {
     use object::Object;
     let dir = tempfile::tempdir()?;
-    let mut p = Project::create(dir.path().join("ls"), std::path::Path::new("/usr/bin/ls"))?;
+    let mut p = Project::create(dir.path().join("project"), std::path::Path::new(program))?;
     p.config.optimize = false;
     p.discover(|_, _| true)?;
-    fs::write(
-        p.dir.join("cases.toml"),
-        include_str!("../../fixtures/workloads/ls.toml"),
-    )?;
+    fs::write(p.dir.join("cases.toml"), workload)?;
     let report = omskap_core::ssa::host::guarded(&mut p, |_| true)?;
     assert!(
-        report.contains("15 isolated cases passed") && report.contains("unsupported sites"),
+        report.contains("16 isolated cases passed") && report.contains("unsupported sites"),
         "{report}"
     );
     let name = p.data.runs.last().unwrap().artifact.as_ref().unwrap();
@@ -2017,5 +2030,29 @@ fn hosted_app_guarded_ls_from_relocated_comparators() -> Result<()> {
     assert!(
         image.section_by_name(".interp").is_none() && image.section_by_name(".dynamic").is_none()
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Linux namespaces and bubblewrap"]
+fn hosted_app_signal_callback_and_mask() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("signals");
+    assert!(
+        Command::new("gcc")
+            .args([
+                "-s",
+                "-O2",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/signals.c"),
+                "-o"
+            ])
+            .arg(&input)
+            .status()?
+            .success()
+    );
+    let mut p = Project::create(dir.path().join("project"), &input)?;
+    p.discover(|_, _| true)?;
+    let report = omskap_core::ssa::host::rebuild(&mut p, |_| true)?;
+    assert!(report.contains("8 isolated cases passed"), "{report}");
     Ok(())
 }

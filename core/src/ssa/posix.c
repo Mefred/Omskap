@@ -8,6 +8,38 @@
 #include <sys/stat.h>
 #include <signal.h>
 #include <time.h>
+#include <sys/sysinfo.h>
+#include <sched.h>
+#include <libintl.h>
+static U guest_callback(U,U,U,U);
+// Native signal context can interrupt the guest allocator or any libc call.
+// Run translated callbacks only after the adapter has saved guest errno.
+static volatile sig_atomic_t pending[NSIG],signal_ready;
+static U signal_pc[NSIG];
+static void defer_signal(int sig){
+    if(sig==SIGSEGV || sig==SIGBUS || sig==SIGILL || sig==SIGFPE || sig==SIGABRT)_Exit(125);
+    pending[sig]=1;
+    signal_ready=1;
+}
+static void deliver_signals(U sp){
+    static int busy;
+    if(!signal_ready || busy)return;
+    busy=1;
+    signal_ready=0;
+    for(int sig=1;sig<NSIG;sig++){
+        if(!pending[sig])continue;
+        pending[sig]=0;
+        struct sigaction action;
+        if(sigaction(sig,NULL,&action) || action.sa_handler!=defer_signal)abort();
+        sigset_t old;
+        sigaddset(&action.sa_mask,sig);
+        if(sigprocmask(SIG_BLOCK,&action.sa_mask,&old))abort();
+        guest_callback(signal_pc[sig],sig,0,(sp&~15ULL)-152);
+        if(sigprocmask(SIG_SETMASK,&old,NULL))abort();
+    }
+    busy=0;
+}
+
 #define DIR_BASE 0x53000000ULL
 #define DIRENT_BASE 0x54000000ULL
 static DIR *dirs[64];
@@ -29,6 +61,45 @@ static void get_mask(U p,sigset_t *mask){
 }
 static void put_mask(U p,const sigset_t *mask){
     memcpy(range(p,sizeof *mask,1),mask,sizeof *mask);
+}
+// Keep opaque pthread objects out of the guest address space. Only default
+// attributes and a single thread are supported. Contention is a hard error.
+#include <pthread.h>
+static struct synchronization {
+    U address;
+    int condition;
+    union {pthread_mutex_t lock;pthread_cond_t cv;};
+} objects[1024];
+static int synchronize(unsigned service,U addr,U attr){
+    int condition=service>=177,init=service==173 || service==177;
+    U size=condition?sizeof(pthread_cond_t):sizeof(pthread_mutex_t);
+    range(addr,size,1);
+    struct synchronization *obj=NULL;
+    for(unsigned i=0;i<1024;i++){
+        if(objects[i].address==addr){
+            if(init || objects[i].condition!=condition)abort();
+            obj=objects+i;
+            break;
+        }
+        if(init && !objects[i].address)obj=objects+i;
+    }
+    if(!addr || !obj)abort();
+    if(init){
+        if(attr)abort();
+        int rc=condition?pthread_cond_init(&obj->cv,NULL):pthread_mutex_init(&obj->lock,NULL);
+        if(!rc){obj->address=addr;obj->condition=condition;}
+        return rc;
+    }
+    if(service==179)return pthread_cond_signal(&obj->cv);
+    if(service==175){
+        int rc=pthread_mutex_trylock(&obj->lock);
+        if(rc==EBUSY)abort();
+        return rc;
+    }
+    if(service==176)return pthread_mutex_unlock(&obj->lock);
+    int rc=condition?pthread_cond_destroy(&obj->cv):pthread_mutex_destroy(&obj->lock);
+    if(!rc)obj->address=0;
+    return rc;
 }
 ADAPTER U posix_service(U *s,unsigned service){
     U a=s[8],b=s[7],c=s[3],d=s[2],e=s[9];
@@ -80,11 +151,11 @@ ADAPTER U posix_service(U *s,unsigned service){
         if(!rc)memcpy(range(b,sizeof t,1),&t,sizeof t);
         return (uint32_t)rc;
     }
-    case 152:case 153:case 154:case 155:{
+    case 152:case 153:case 154:case 155:case 168:{
         sigset_t mask={0},old={0};
-        if(service==155){
+        if(service==155 || service==168){
             if(b)get_mask(b,&mask);
-            int rc=sigprocmask((int)a,b?&mask:NULL,c?&old:NULL);
+            int rc=(service==155?sigprocmask:pthread_sigmask)((int)a,b?&mask:NULL,c?&old:NULL);
             if(!rc && c)put_mask(c,&old);
             return (uint32_t)rc;
         }
@@ -96,22 +167,24 @@ ADAPTER U posix_service(U *s,unsigned service){
     }
     case 156:{
         struct sigaction act={0},old={0};
+        int sig=(int)a;
+        U handler=b?load(b,8):0;
         if(b){
-            U handler=load(b,8);
-            if(handler>1)abort();
-            act.sa_handler=handler?SIG_IGN:SIG_DFL;
+            act.sa_handler=handler>1?defer_signal:handler?SIG_IGN:SIG_DFL;
             get_mask(b+8,&act.sa_mask);
             act.sa_flags=(int)load(b+136,4);
+            if(handler>1 && (sig>=SIGRTMIN || (act.sa_flags&(SA_NODEFER|SA_RESETHAND))))abort();
             if(act.sa_flags&~(SA_RESTART|SA_NODEFER|SA_RESETHAND|SA_NOCLDSTOP|SA_NOCLDWAIT))abort();
         }
         int rc=sigaction((int)a,b?&act:NULL,c?&old:NULL);
         if(!rc && c){
-            if(old.sa_handler!=SIG_DFL && old.sa_handler!=SIG_IGN)abort();
-            store(c,old.sa_handler==SIG_IGN,8);
+            if(old.sa_handler!=SIG_DFL && old.sa_handler!=SIG_IGN && old.sa_handler!=defer_signal)abort();
+            store(c,old.sa_handler==defer_signal?signal_pc[sig]:(U)(old.sa_handler==SIG_IGN),8);
             put_mask(c+8,&old.sa_mask);
-            store(c+136,old.sa_flags,4);
+            store(c+136,old.sa_flags&~0x04000000,4); // strip native SA_RESTORER
             store(c+144,0,8);
         }
+        if(!rc && b)signal_pc[sig]=handler;
         return (uint32_t)rc;
     }
     case 157:{
@@ -143,6 +216,46 @@ ADAPTER U posix_service(U *s,unsigned service){
         store(a+64,0,4);
         return 0;
     }
+    case 163:{
+        struct sysinfo info={0};
+        int rc=sysinfo(&info);
+        if(!rc)memcpy(range(a,sizeof info,1),&info,sizeof info);
+        return (uint32_t)rc;
+    }
+    case 164:
+        if(a>134217728){errno=ENOMEM;return 0;}
+        return resize_block(0,(a+63)/64,8,1);
+    case 165:if(a)resize_block(a,0,0,0);return 0;
+    case 166:{
+        if(b>16777216)abort();
+        cpu_set_t *set=calloc(1,b);
+        if(!set)abort();
+        int rc=sched_getaffinity((int)a,b,set);
+        if(!rc)memcpy(range(c,b,1),set,b);
+        free(set);
+        return (uint32_t)rc;
+    }
+    case 167:{
+        const unsigned char *set=range(b,a,0);
+        unsigned count=0;
+        for(U i=0;i<a;i++)count+=__builtin_popcount(set[i]);
+        return count;
+    }
+    case 169:{
+        const char *src=string_at(b);
+        U len=strlen(src);
+        if(len>=c)abort();
+        memcpy(range(a,len+1,1),src,len+1);
+        return a+len;
+    }
+    case 170:if(b>c)abort();explicit_bzero(range(a,b,1),b);return 0;
+    case 171:{
+        const char *one=string_at(b),*many=string_at(c);
+        const char *translated=dcngettext(a?string_at(a):NULL,one,many,d,(int)e);
+        return translated==one?b:translated==many?c:append(translated);
+    }
+    case 172:return (uint32_t)euidaccess(string_at(a),(int)b);
+    case 173 ... 179:return synchronize(service,a,b);
     default:abort();
     }
 }

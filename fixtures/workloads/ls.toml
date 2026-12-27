@@ -35,3 +35,9 @@ status=0
 name="bad flag"
 args=["--not-an-option"]
 status=2
+
+[[case]]
+name="time comparator and name tie break"
+args=["-Lt1","copy","alias","first"]
+symlinks={copy="first",alias="first"}
+status=0

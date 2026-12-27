@@ -177,6 +177,23 @@ pub(crate) fn adapter(name: &str) -> Option<u8> {
         "getrandom" => 160,
         "strxfrm" => 161,
         "_setjmp" => 162,
+        "sysinfo" => 163,
+        "__sched_cpualloc" => 164,
+        "__sched_cpufree" => 165,
+        "sched_getaffinity" => 166,
+        "__sched_cpucount" => 167,
+        "pthread_sigmask" => 168,
+        "__stpcpy_chk" => 169,
+        "__explicit_bzero_chk" => 170,
+        "dcngettext" => 171,
+        "euidaccess" => 172,
+        "pthread_mutex_init" => 173,
+        "pthread_mutex_destroy" => 174,
+        "pthread_mutex_lock" => 175,
+        "pthread_mutex_unlock" => 176,
+        "pthread_cond_init" => 177,
+        "pthread_cond_destroy" => 178,
+        "pthread_cond_signal" => 179,
         _ => return None,
     })
 }
@@ -399,13 +416,29 @@ fn lift(
             // A RIP-relative LEA can name a relocated array of function
             // pointers indexed by non-constant runtime options.
             if links.relative.contains_key(&t) {
+                let table = file
+                    .sections()
+                    .find(|section| section.data_range(t, 8).ok().flatten().is_some());
+                let mut holes = 0;
                 for offset in (0..256 * 8).step_by(8) {
                     let Some(addr) = t.checked_add(offset) else {
                         break;
                     };
                     let Some(&target) = links.relative.get(&addr) else {
+                        // Some multidimensional dispatch arrays leave entire
+                        // rows empty. Only cross verified null entries.
+                        holes += 1;
+                        if holes <= 8
+                            && table
+                                .as_ref()
+                                .and_then(|section| section.data_range(addr, 8).ok().flatten())
+                                == Some(&[0; 8][..])
+                        {
+                            continue;
+                        }
                         break;
                     };
+                    holes = 0;
                     if !p.data.functions.contains_key(&target) {
                         break;
                     }

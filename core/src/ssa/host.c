@@ -129,6 +129,7 @@ static void bind_streams(void);
 #endif
 ADAPTER U extended_service(U*,unsigned);
 static void run_handlers(void);
+static void deliver_signals(U);
 ADAPTER U invoke(U *s,unsigned service){
     U a=s[8],b=s[7],c=s[3],result=0;
     errno=(int)load(TLS+128,4);
@@ -228,6 +229,7 @@ ADAPTER U invoke(U *s,unsigned service){
     }
     store(TLS+128,(unsigned)errno,4);
     s[1]=result;
+    deliver_signals(s[5]);
     U pc=load(s[5],8);
     s[5]+=8;
     return pc;

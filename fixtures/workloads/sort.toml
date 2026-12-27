@@ -1,0 +1,46 @@
+[[case]]
+name="numeric reverse"
+args=["-rn"]
+stdin="2\n10\n-1\n0.5\n"
+status=0
+
+[[case]]
+name="stable key"
+args=["-s","-t:", "-k2,2"]
+stdin="z:b\nx:a\na:b\ny:a\n"
+status=0
+
+[[case]]
+name="folded unique"
+args=["-fu"]
+stdin="Hello\nworld\nhello\nWorld\n"
+status=0
+
+[[case]]
+name="NUL records"
+args=["-z"]
+stdin="b\u0000c\u0000a\u0000"
+status=0
+
+[[case]]
+name="version order"
+args=["-V"]
+stdin="v1.11\nv2\nv1.3\n"
+status=0
+
+[[case]]
+name="check disorder"
+args=["-c"]
+stdin="aaa\nccc\nbbb\n"
+status=1
+
+[[case]]
+name="merge two files into output"
+files={left="a\nc\n",right="b\nd\n"}
+args=["-m","-o","merged","left","right"]
+status=0
+
+[[case]]
+name="bad key"
+args=["-k","0"]
+status=2
