@@ -101,6 +101,34 @@ static int synchronize(unsigned service,U addr,U attr){
     if(!rc)obj->address=0;
     return rc;
 }
+// glibc x86-64 stores nine ints, padding, gmtoff, then a zone pointer.
+// Copy only the fields and translate the pointer in both directions.
+_Static_assert(sizeof(struct tm)==56 && __builtin_offsetof(struct tm,tm_zone)==48,"unsupported tm layout");
+static void put_calendar(U ptr,const struct tm *value){
+    memcpy(range(ptr,36,1),value,36);
+    store(ptr+40,value->tm_gmtoff,8);
+    store(ptr+48,value->tm_zone?append(value->tm_zone):0,8);
+}
+static U calendar(unsigned service,U a,U b,U c,U d){
+    struct tm value={0};
+    if(service==180 || service==181){
+        time_t t=(time_t)load(a,8);
+        if(!(service==180?localtime_r(&t,&value):gmtime_r(&t,&value)))return 0;
+        put_calendar(b,&value);
+        return b;
+    }
+    U ptr=service==182?d:a;
+    memcpy(&value,range(ptr,36,0),36);
+    if(service==182){
+        value.tm_gmtoff=(long)load(ptr+40,8);
+        U zone=load(ptr+48,8);
+        value.tm_zone=zone?string_at(zone):NULL;
+        return strftime((char*)range(a,b,1),b,string_at(c),&value);
+    }
+    time_t result=service==183?timegm(&value):mktime(&value);
+    if(result!=-1 || errno!=EOVERFLOW)put_calendar(a,&value);
+    return result;
+}
 ADAPTER U posix_service(U *s,unsigned service){
     U a=s[8],b=s[7],c=s[3],d=s[2],e=s[9];
     switch(service){
@@ -256,6 +284,7 @@ ADAPTER U posix_service(U *s,unsigned service){
     }
     case 172:return (uint32_t)euidaccess(string_at(a),(int)b);
     case 173 ... 179:return synchronize(service,a,b);
+    case 180 ... 184:return calendar(service,a,b,c,d);
     default:abort();
     }
 }

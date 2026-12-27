@@ -41,3 +41,9 @@ name="time comparator and name tie break"
 args=["-Lt1","copy","alias","first"]
 symlinks={copy="first",alias="first"}
 status=0
+
+[[case]]
+name="numeric long listing with ordered UTC dates"
+args=["-nt","--time-style=+%Y-%m-%d_%H:%M:%S","first","second","binary"]
+mtimes={first=946684800,second=951827696,binary=1234567890}
+status=0

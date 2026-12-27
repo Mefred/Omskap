@@ -194,6 +194,11 @@ pub(crate) fn adapter(name: &str) -> Option<u8> {
         "pthread_cond_init" => 177,
         "pthread_cond_destroy" => 178,
         "pthread_cond_signal" => 179,
+        "localtime_r" => 180,
+        "gmtime_r" => 181,
+        "strftime" => 182,
+        "timegm" => 183,
+        "mktime" => 184,
         _ => return None,
     })
 }
@@ -787,7 +792,8 @@ fn validate(
         Err(e) => (None, format!("Hosted SSA rejected • {e:#}")),
     };
     let report = if let Some(summary) = guards {
-        format!("Partial SSA • {report}\n{summary}")
+        let (count, details) = summary.split_once('\n').unwrap_or((&summary, ""));
+        format!("Partial SSA • {count} • {report}\n{details}")
     } else {
         report
     };

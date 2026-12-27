@@ -19,6 +19,8 @@ struct Trial {
     env: BTreeMap<String, String>,
     files: BTreeMap<String, String>,
     symlinks: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    mtimes: BTreeMap<String, u64>,
     status: Option<i32>,
 }
 #[derive(Deserialize)]
@@ -97,6 +99,15 @@ fn parse_cases(input: Option<&str>) -> Result<Vec<Trial>> {
                     && !t.files.contains_key(name)),
                 "Expected new symlink name and plain relative target"
             );
+            ensure!(
+                t.mtimes.iter().all(|(name, seconds)| {
+                    *seconds <= i32::MAX as u64
+                        && plain(name)
+                        && (t.files.contains_key(name)
+                            || matches!(name.as_str(), "binary" | "first" | "second"))
+                }),
+                "Expected regular input filename and mtime in 0..=2147483647"
+            );
             if let Some(name) = &t.stdin_file {
                 ensure!(
                     t.stdin.is_empty()
@@ -163,6 +174,10 @@ fn isolated(executable: &Path, trial: &Trial) -> Result<(Observation, u128)> {
             "Expected plain filename"
         );
         fs::write(work.join(name), body)?;
+    }
+    for (name, seconds) in &trial.mtimes {
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(*seconds);
+        fs::File::open(work.join(name))?.set_modified(time)?;
     }
     // Only create links after every regular input file has been written.
     for (name, target) in &trial.symlinks {

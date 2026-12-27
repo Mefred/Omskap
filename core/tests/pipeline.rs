@@ -1677,6 +1677,9 @@ fn workload_import_validates_before_replacing_project_cases() -> Result<()> {
         "[[case]]\nname='bad'\nsymlinks={bad='../outside'}",
         "[[case]]\nname='bad'\nsymlinks={first='second'}",
         "[[case]]\nname='bad'\nsymlinks={alias='second'}\nfiles={alias='text'}",
+        "[[case]]\nname='bad'\nmtimes={missing=0}",
+        "[[case]]\nname='bad'\nmtimes={first=9999999999}",
+        "[[case]]\nname='bad'\nsymlinks={alias='second'}\nmtimes={alias=1}",
     ] {
         fs::write(&path, invalid)?;
         if invalid == "case=[]" {
@@ -1999,6 +2002,7 @@ fn hosted_app_guarded_ls_from_relocated_comparators() -> Result<()> {
     check_guarded_utility(
         "/usr/bin/ls",
         include_str!("../../fixtures/workloads/ls.toml"),
+        17,
     )
 }
 
@@ -2008,10 +2012,11 @@ fn hosted_app_guarded_sort() -> Result<()> {
     check_guarded_utility(
         "/usr/bin/sort",
         include_str!("../../fixtures/workloads/sort.toml"),
+        16,
     )
 }
 
-fn check_guarded_utility(program: &str, workload: &str) -> Result<()> {
+fn check_guarded_utility(program: &str, workload: &str, cases: usize) -> Result<()> {
     use object::Object;
     let dir = tempfile::tempdir()?;
     let mut p = Project::create(dir.path().join("project"), std::path::Path::new(program))?;
@@ -2020,7 +2025,8 @@ fn check_guarded_utility(program: &str, workload: &str) -> Result<()> {
     fs::write(p.dir.join("cases.toml"), workload)?;
     let report = omskap_core::ssa::host::guarded(&mut p, |_| true)?;
     assert!(
-        report.contains("16 isolated cases passed") && report.contains("unsupported sites"),
+        report.contains(&format!("{cases} isolated cases passed"))
+            && report.contains("unsupported sites"),
         "{report}"
     );
     let name = p.data.runs.last().unwrap().artifact.as_ref().unwrap();
