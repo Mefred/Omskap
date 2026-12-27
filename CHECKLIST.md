@@ -59,6 +59,7 @@
 - [x] Shared GPUI and CLI Links report for Linux syscalls and freestanding ELF entry. Hosted reconstruction of selected constant-number I/O operations with checked buffers, negative errno and explicit continuations. Stripped assembly and C programs passed 36 isolated comparisons across optimization and startup variants.
 - [x] Adjacent relative switch tables, guarded enum dispatch, byte and word vector arithmetic, saturating packs and checked string formatting. Tested against stripped applications and dedicated assembly and C fixtures.
 - [x] Selected glibc option, environment, file metadata, buffered I/O and locale services. Exit and comparison callbacks re-enter translated code through checked destinations.
+- [x] Local known-bit propagation for masks, shifts, sign extension, comparisons and selects. GCC adapter specialization reduced optimized static sizes on three measured programs. See README for C and ELF byte counts.
 - [x] Terminal-call inference and backward state liveness across branches and loops. Generated code retains memory effects and complete state at external boundaries.
 - [x] Workload import and repeated differential benchmarking in GPUI and CLI. Checks include stale suite writes, artifact mutation, persisted reports and per-case timings.
 
