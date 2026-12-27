@@ -115,7 +115,7 @@ static locale_t locale_at(U token){
     if(i>=32 || !locales[i])abort();
     return locales[i];
 }
-static U extended_service(U *s,unsigned service){
+ADAPTER U extended_service(U *s,unsigned service){
     U a=s[8],b=s[7],c=s[3],d=s[2],e=s[9],f=s[10];
     const char *text;
     U result;

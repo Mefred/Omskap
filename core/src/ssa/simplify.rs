@@ -97,10 +97,20 @@ impl Block {
         let mut numbers = HashMap::new();
         let mut mapping = Vec::new();
         let mut constants = Vec::new();
+        let mut bits = Vec::new();
         let unknown = BTreeMap::new();
         for mut value in std::mem::take(&mut self.values) {
             value.op.operands(|id| *id = mapping[*id]);
-            let constant = value.op.eval(&unknown, &constants);
+            if let Some(id) = bits::Bits::alias(value.op, &bits) {
+                mapping.push(id);
+                continue;
+            }
+            let folded = value
+                .op
+                .eval(&unknown, &constants)
+                .map_or(value.op, Op::Const);
+            let facts = bits::Bits::analyze(folded, &bits);
+            let constant = facts.constant();
             if let Some(k) = constant {
                 value.op = Op::Const(k);
             }
@@ -113,6 +123,7 @@ impl Block {
             mapping.push(canonical);
             if canonical == index {
                 constants.push(constant);
+                bits.push(facts);
                 self.values.push(value);
             }
         }

@@ -119,9 +119,17 @@ static void init_state(U *s,const U *a){
 #include <ctype.h>
 static U short_name,slot_optind,slot_opterr,slot_optarg,slot_optopt;
 static void bind_streams(void);
-static U extended_service(U*,unsigned);
+// Each translated import wrapper has a constant service ID. Specialize
+// both switches there so unrelated adapters and their static dependencies
+// disappear. Keep ordinary functions for fast unoptimized builds.
+#if defined(__OPTIMIZE__) && defined(__GNUC__)
+#define ADAPTER static inline __attribute__((always_inline))
+#else
+#define ADAPTER static
+#endif
+ADAPTER U extended_service(U*,unsigned);
 static void run_handlers(void);
-static U invoke(U *s,unsigned service){
+ADAPTER U invoke(U *s,unsigned service){
     U a=s[8],b=s[7],c=s[3],result=0;
     errno=(int)load(TLS+128,4);
     switch(service){

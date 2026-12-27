@@ -1,5 +1,16 @@
 use anyhow::{Context, Result};
 use omskap_core::*;
+use std::io::{self, Write};
+
+// Source and analysis reports can exceed the pipe buffer. A reader such
+// as head may close early, while other output errors must still surface.
+fn emit(text: &str) -> Result<()> {
+    match io::stdout().lock().write_all(text.as_bytes()) {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => Ok(result?),
+    }
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().context(
@@ -16,20 +27,23 @@ fn main() -> Result<()> {
         let (config, f) = Project::inspect_function(&dir, address)?;
         match cmd.as_str() {
             "show" => println!("{config:?}\n{f:#?}"),
-            "cfg" => print!("{}", f.dot()),
+            "cfg" => emit(&f.dot())?,
             _ => {
                 let mut g = ssa::Graph::lift(&f)?;
                 if config.optimize {
                     g.simplify();
                 }
-                print!("{}", g.listing());
-                println!("Call sites: {:x?}", g.call_targets());
+                emit(&format!(
+                    "{}Call sites: {:x?}\n",
+                    g.listing(),
+                    g.call_targets()
+                ))?;
             }
         }
         return Ok(());
     }
     if cmd == "coverage" {
-        print!("{}", Project::coverage(&dir)?.listing());
+        emit(&Project::coverage(&dir)?.listing())?;
         return Ok(());
     }
     let mut p = if cmd == "new" {
@@ -42,7 +56,7 @@ fn main() -> Result<()> {
     };
     if cmd == "cases" {
         let file = args.next().map(std::path::PathBuf::from);
-        print!("{}", application::cases(&mut p, file.as_deref())?);
+        emit(&application::cases(&mut p, file.as_deref())?)?;
         return Ok(());
     }
     if cmd == "benchmark" {
@@ -67,11 +81,11 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if cmd == "links" {
-        print!("{}", link::report(&p)?);
+        emit(&link::report(&p)?)?;
         return Ok(());
     }
     if cmd == "host-c" {
-        print!("{}", ssa::host::source(&p)?);
+        emit(&ssa::host::source(&p)?)?;
         return Ok(());
     }
     if cmd == "hosted" {
@@ -184,9 +198,9 @@ fn main() -> Result<()> {
                 })?
             ),
             "ssa-export" => println!("{}", ssa::backend::export(&mut p, address, &case)?),
-            "ssa-reference" => print!("{}", ssa::backend::reference_source(&p, address)?),
-            "ssa-c" => print!("{}", ssa::backend::source(&p, address)?),
-            _ => print!("{}", probe::trace(&p, address, &case)?),
+            "ssa-reference" => emit(&ssa::backend::reference_source(&p, address)?)?,
+            "ssa-c" => emit(&ssa::backend::source(&p, address)?)?,
+            _ => emit(&probe::trace(&p, address, &case)?)?,
         }
         return Ok(());
     }
@@ -198,10 +212,7 @@ fn main() -> Result<()> {
             16,
         )?;
         anyhow::ensure!(p.config.format == "Elf", "SysV ELF only");
-        print!(
-            "{}",
-            program::Program::decode(&p, address)?.source(p.config.optimize)
-        );
+        emit(&program::Program::decode(&p, address)?.source(p.config.optimize))?;
         return Ok(());
     }
     println!("{:?}", p.config);

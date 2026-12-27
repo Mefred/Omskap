@@ -9,6 +9,7 @@ use std::fmt::Write;
 
 mod analysis;
 pub mod backend;
+mod bits;
 mod direct;
 pub mod host;
 mod simplify;
