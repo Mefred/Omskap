@@ -5,7 +5,7 @@
 #include <sys/random.h>
 #define ARGS 0x30000000ULL
 #define TLS 0x40000000ULL
-static unsigned char args_area[1048576], tls_area[4096];
+static unsigned char args_area[1048576], tls_area[8192];
 static U cursor, saved_env;
 // A virtual slot per live allocation keeps host pointers private and
 // makes checked translation constant-time. Leave a gap after each block.
@@ -84,8 +84,8 @@ static U invoke(U *s,unsigned service){
     case 1: result=(U)read((int)a,range(b,c,1),c);break;
     case 2: result=(U)write((int)a,range(b,c,0),c);break;
     case 3:
-        if(b!=O_RDONLY && b!=(O_RDONLY|O_CLOEXEC))abort();
-        result=(U)open(string_at(a),(int)b);break;
+        if((unsigned)b & ~(O_ACCMODE|O_CREAT|O_EXCL|O_TRUNC|O_APPEND|O_NONBLOCK|O_NOCTTY|O_CLOEXEC|O_NOFOLLOW))abort();
+        result=(U)open(string_at(a),(int)b,(mode_t)c);break;
     case 4: result=(U)close((int)a);break;
     case 5: result=TLS+128;break;
     case 6: perror(a?string_at(a):NULL);break;
@@ -110,7 +110,14 @@ static U invoke(U *s,unsigned service){
     case 16: memmove(range(a,c,1),range(b,c,0),c);result=a;break;
     case 17: memset(range(a,c,1),(int)b,c);result=a;break;
     case 18: result=(uint32_t)memcmp(range(a,c,0),range(b,c,0),c);break;
-    case 19: result=(uint32_t)strncmp(string_at(a),string_at(b),c);break;
+    case 19:
+        // Fixed-length fields need no trailing NUL. Stop at the first
+        // mismatch before touching any bytes outside either field.
+        for(U i=0;i<c;i++){
+            int x=(int)load(a+i,1),y=(int)load(b+i,1);
+            if(x!=y || !x){result=(uint32_t)(x-y);break;}
+        }
+        break;
     case 20: result=resize_block(0,1,a,0);break;
     case 21: result=resize_block(0,a,b,1);break;
     case 22: result=resize_block(a,1,b,0);break;
@@ -189,6 +196,8 @@ int main(int argc,char **argv,char **envp){
     if(slot_optopt)store(slot_optopt,'?',4);
     if(atexit(run_handlers))abort();
     store(TLS+176,TLS+2048,8);
+    store(TLS+192,TLS+4096,8);
+    memcpy(tls_area+3584,*__ctype_tolower_loc()-128,384*sizeof(int));
     memcpy(tls_area+1536,*__ctype_toupper_loc()-128,384*sizeof(int));
     store(TLS+160,TLS+512,8);
     memcpy(tls_area+256,*__ctype_b_loc()-128,384*sizeof(unsigned short));

@@ -608,7 +608,25 @@ impl Builder {
             M::Movhps | M::Movlps | M::Movhlps | M::Movlhps | M::Movhpd | M::Movlpd => {
                 self.half_move(i)?
             }
-            M::Pcmpeqb
+            M::Packsswb
+            | M::Packuswb
+            | M::Packssdw
+            | M::Packusdw
+            | M::Vpacksswb
+            | M::Vpackuswb
+            | M::Vpackssdw
+            | M::Vpackusdw
+            | M::Paddb
+            | M::Paddw
+            | M::Psubb
+            | M::Psubw
+            | M::Pmullw
+            | M::Vpaddb
+            | M::Vpaddw
+            | M::Vpsubb
+            | M::Vpsubw
+            | M::Vpmullw
+            | M::Pcmpeqb
             | M::Pcmpeqw
             | M::Pcmpeqd
             | M::Pcmpeqq

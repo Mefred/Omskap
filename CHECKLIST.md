@@ -51,7 +51,8 @@
 - [x] Streaming SQLite coverage and parallel lifting with deterministic report aggregation. Measured memory and timing on a 4,096-candidate Python snapshot.
 
 - [x] GNU cat rebuilt directly from SSA via Auto build and verified in GPUI. All 22 cases passed including binary pipes, option handling, error recovery and CRLF across file boundaries.
-- [x] Fifteen additional GNU coreutils applications statically rebuilt on Debian 13. See the README for the exact 175-case matrix including cat.
+- [x] Seventeen additional GNU coreutils applications statically rebuilt on Debian 13. See the README for the exact 197-case matrix including cat.
+- [x] Adjacent relative switch tables, guarded enum dispatch, byte and word vector arithmetic, saturating packs and checked string formatting. Tested against stripped applications and dedicated assembly and C fixtures.
 - [x] Selected glibc option, environment, file metadata, buffered I/O and locale services. Exit and comparison callbacks re-enter translated code through checked destinations.
 - [x] Terminal-call inference and backward state liveness across branches and loops. Generated code retains memory effects and complete state at external boundaries.
 - [x] Workload import and repeated differential benchmarking in GPUI and CLI. Checks include stale suite writes, artifact mutation, persisted reports and per-case timings.

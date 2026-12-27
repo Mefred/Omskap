@@ -24,7 +24,7 @@ mod unwind;
 
 // Increment when indirect discovery evidence must be recomputed. Old
 // snapshots lack this field and are refreshed on their next scan.
-const INDIRECT_VERSION: u32 = 2;
+const INDIRECT_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Config {
@@ -221,6 +221,26 @@ impl Project {
             .filter(|&ip| at(ip).is_some())
             .collect();
         let links = link::Links::parse(&file)?;
+        // Decode reference boundaries lazily, only for switches without
+        // a proven bound. Adjacent tables can both contain valid offsets.
+        let references = std::cell::OnceCell::new();
+        let referenced = |address| {
+            references
+                .get_or_init(|| {
+                    let mut starts = BTreeSet::new();
+                    for (&ip, raw) in &sections {
+                        for i in Decoder::with_ip(64, raw, ip, 0) {
+                            if i.mnemonic() == iced_x86::Mnemonic::Lea
+                                && i.is_ip_rel_memory_operand()
+                            {
+                                starts.insert(i.ip_rel_memory_address());
+                            }
+                        }
+                    }
+                    starts
+                })
+                .contains(&address)
+        };
         let tables = ssa::tables::discovery(&file, &links)?;
         // Address-taken code is a candidate, not a proven boundary. A
         // relocation can also name an interior label or a landing pad.
@@ -379,7 +399,7 @@ impl Project {
                     let Ok(graph) = ssa::Graph::lift(&f) else {
                         break;
                     };
-                    let targets = graph.jumps(&f, &tables);
+                    let targets = graph.jumps(&f, &tables, |ip| at(ip).is_some(), referenced);
                     for ins in &mut f.code {
                         if let Some(set) = targets.get(&ins.ip) {
                             for &t in set {

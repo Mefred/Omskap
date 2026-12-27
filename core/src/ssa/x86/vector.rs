@@ -247,58 +247,106 @@ impl Builder {
             m,
             M::Vmovaps | M::Vmovups | M::Vmovapd | M::Vmovupd | M::Vmovdqu | M::Vmovdqa
         );
-        for j in 0..count {
-            let addr = address.map(|a| self.imm(Add, a, u64::from(j) * 8));
+        // PACK operates independently within each 128-bit lane. Delay
+        // writes so that either input may alias the destination.
+        if matches!(
+            m,
+            M::Packsswb
+                | M::Packuswb
+                | M::Packssdw
+                | M::Packusdw
+                | M::Vpacksswb
+                | M::Vpackuswb
+                | M::Vpackssdw
+                | M::Vpackusdw
+        ) {
             let last = i.op_count() - 1;
-            let b = if i.op_kind(last) == K::Memory {
-                self.load(addr.context("Missing vector address")?, 8)
-            } else {
-                self.get(slot(i.op_register(last), j)?)
-            };
-            let v = if mov {
-                b
-            } else {
-                let a = self.get(slot(i.op_register(last - 1), j)?);
-                match m {
-                    M::Pcmpeqb
-                    | M::Pcmpeqw
-                    | M::Pcmpeqd
-                    | M::Pcmpeqq
-                    | M::Vpcmpeqb
-                    | M::Vpcmpeqw
-                    | M::Vpcmpeqd
-                    | M::Vpcmpeqq
-                    | M::Pcmpgtb
-                    | M::Pcmpgtw
-                    | M::Pcmpgtd
-                    | M::Pcmpgtq
-                    | M::Vpcmpgtb
-                    | M::Vpcmpgtw
-                    | M::Vpcmpgtd
-                    | M::Vpcmpgtq => self.compare_lanes(m, a, b),
-                    M::Vpxor => self.bin(Xor, a, b),
-                    M::Vpand => self.bin(And, a, b),
-                    M::Vpor => self.bin(Or, a, b),
-                    M::Vpaddq => self.bin(Add, a, b),
-                    M::Vpsubq => self.bin(Sub, a, b),
-                    M::Addpd | M::Vaddpd => self.node(Op::Float(Fp::Add, 64, a, b)),
-                    M::Subpd | M::Vsubpd => self.node(Op::Float(Fp::Sub, 64, a, b)),
-                    M::Mulpd | M::Vmulpd => self.node(Op::Float(Fp::Mul, 64, a, b)),
-                    M::Divpd | M::Vdivpd => self.node(Op::Float(Fp::Div, 64, a, b)),
-                    _ => {
-                        let lo = self.pair_part(m, a, b)?;
-                        let ah = self.imm(Shr, a, 32);
-                        let bh = self.imm(Shr, b, 32);
-                        let hi = self.pair_part(m, ah, bh)?;
-                        let high = self.imm(Shl, hi, 32);
-                        self.bin(Or, lo, high)
+            let mut result = Vec::new();
+            for half in (0..count).step_by(2) {
+                for operand in [last - 1, last] {
+                    let mut parts = [0; 2];
+                    for j in [half, half + 1] {
+                        parts[(j % 2) as usize] = if i.op_kind(operand) == K::Memory {
+                            let addr = self.imm(
+                                Add,
+                                address.context("Missing pack address")?,
+                                u64::from(j) * 8,
+                            );
+                            self.load(addr, 8)
+                        } else {
+                            self.get(slot(i.op_register(operand), j)?)
+                        };
                     }
+                    result.push(self.pack_lanes(m, parts));
                 }
-            };
-            if i.op0_kind() == K::Memory {
-                self.store(addr.context("Missing destination")?, v, 8)
-            } else {
-                self.set(slot(r, j)?, v);
+            }
+            for (j, id) in result.into_iter().enumerate() {
+                self.set(slot(r, j as u8)?, id);
+            }
+        } else {
+            for j in 0..count {
+                let addr = address.map(|a| self.imm(Add, a, u64::from(j) * 8));
+                let last = i.op_count() - 1;
+                let b = if i.op_kind(last) == K::Memory {
+                    self.load(addr.context("Missing vector address")?, 8)
+                } else {
+                    self.get(slot(i.op_register(last), j)?)
+                };
+                let v = if mov {
+                    b
+                } else {
+                    let a = self.get(slot(i.op_register(last - 1), j)?);
+                    match m {
+                        M::Pcmpeqb
+                        | M::Pcmpeqw
+                        | M::Pcmpeqd
+                        | M::Pcmpeqq
+                        | M::Vpcmpeqb
+                        | M::Vpcmpeqw
+                        | M::Vpcmpeqd
+                        | M::Vpcmpeqq
+                        | M::Pcmpgtb
+                        | M::Pcmpgtw
+                        | M::Pcmpgtd
+                        | M::Pcmpgtq
+                        | M::Vpcmpgtb
+                        | M::Vpcmpgtw
+                        | M::Vpcmpgtd
+                        | M::Vpcmpgtq => self.compare_lanes(m, a, b),
+                        M::Paddb
+                        | M::Paddw
+                        | M::Psubb
+                        | M::Psubw
+                        | M::Pmullw
+                        | M::Vpaddb
+                        | M::Vpaddw
+                        | M::Vpsubb
+                        | M::Vpsubw
+                        | M::Vpmullw => self.small_lanes(m, a, b),
+                        M::Vpxor => self.bin(Xor, a, b),
+                        M::Vpand => self.bin(And, a, b),
+                        M::Vpor => self.bin(Or, a, b),
+                        M::Vpaddq => self.bin(Add, a, b),
+                        M::Vpsubq => self.bin(Sub, a, b),
+                        M::Addpd | M::Vaddpd => self.node(Op::Float(Fp::Add, 64, a, b)),
+                        M::Subpd | M::Vsubpd => self.node(Op::Float(Fp::Sub, 64, a, b)),
+                        M::Mulpd | M::Vmulpd => self.node(Op::Float(Fp::Mul, 64, a, b)),
+                        M::Divpd | M::Vdivpd => self.node(Op::Float(Fp::Div, 64, a, b)),
+                        _ => {
+                            let lo = self.pair_part(m, a, b)?;
+                            let ah = self.imm(Shr, a, 32);
+                            let bh = self.imm(Shr, b, 32);
+                            let hi = self.pair_part(m, ah, bh)?;
+                            let high = self.imm(Shl, hi, 32);
+                            self.bin(Or, lo, high)
+                        }
+                    }
+                };
+                if i.op0_kind() == K::Memory {
+                    self.store(addr.context("Missing destination")?, v, 8)
+                } else {
+                    self.set(slot(r, j)?, v);
+                }
             }
         }
         if vex && count == 2 && i.op0_kind() == K::Register {
@@ -308,6 +356,60 @@ impl Builder {
             self.set(n + 1, zero);
         }
         Ok(())
+    }
+    fn small_lanes(&mut self, m: M, a: Id, b: Id) -> Id {
+        let width = if matches!(m, M::Paddb | M::Vpaddb | M::Psubb | M::Vpsubb) {
+            8
+        } else {
+            16
+        };
+        let op = match m {
+            M::Paddb | M::Vpaddb | M::Paddw | M::Vpaddw => Add,
+            M::Pmullw | M::Vpmullw => Mul,
+            _ => Sub,
+        };
+        let mut out = self.k(0);
+        for shift in (0..64).step_by(width as usize) {
+            let x = self.imm(Shr, a, shift);
+            let y = self.imm(Shr, b, shift);
+            let part = self.bin(op, x, y);
+            let part = self.trunc(part, width);
+            let part = self.imm(Shl, part, shift);
+            out = self.bin(Or, out, part);
+        }
+        out
+    }
+    fn pack_lanes(&mut self, m: M, parts: [Id; 2]) -> Id {
+        let width: u8 = if matches!(m, M::Packsswb | M::Packuswb | M::Vpacksswb | M::Vpackuswb) {
+            8
+        } else {
+            16
+        };
+        let signed = matches!(m, M::Packsswb | M::Packssdw | M::Vpacksswb | M::Vpackssdw);
+        // Bias signed source values into unsigned order, then clamp.
+        let bias = 1u64 << (2 * width - 1);
+        let min = if signed {
+            bias - (1 << (width - 1))
+        } else {
+            bias
+        };
+        let max = min + (1 << width) - 1;
+        let low = self.k(min);
+        let high = self.k(max);
+        let mut out = self.k(0);
+        for shift in (0..64u64).step_by(width as usize) {
+            let x = self.imm(Shr, parts[(shift / 32) as usize], (shift * 2) % 64);
+            let x = self.trunc(x, width * 2);
+            let x = self.imm(Xor, x, bias);
+            let under = self.bin(Lt, x, low);
+            let over = self.bin(Lt, high, x);
+            let x = self.node(Op::Select(under, low, x));
+            let x = self.node(Op::Select(over, high, x));
+            let x = self.trunc(x, width);
+            let x = self.imm(Shl, x, shift);
+            out = self.bin(Or, out, x);
+        }
+        out
     }
     fn compare_lanes(&mut self, m: M, a: Id, b: Id) -> Id {
         let width: u8 = match m {

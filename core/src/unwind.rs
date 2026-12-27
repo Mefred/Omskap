@@ -58,10 +58,9 @@ pub(crate) fn elf_ranges(file: &File<'_>) -> BTreeMap<u64, u64> {
             if let CieOrFde::Fde(partial) = entry
                 && let Ok(frame) = partial.parse(EhFrame::cie_from_offset)
                 && frame.len() > 0
+                && let Some(end) = frame.initial_address().checked_add(frame.len())
             {
-                if let Some(end) = frame.initial_address().checked_add(frame.len()) {
-                    ranges.insert(frame.initial_address(), end);
-                }
+                ranges.insert(frame.initial_address(), end);
             }
         }
     }

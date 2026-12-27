@@ -4,7 +4,7 @@ use super::*;
 use object::{Object, ObjectSection, SectionFlags, elf};
 use std::{
     borrow::Cow,
-    collections::{VecDeque, btree_map::Entry},
+    collections::{BTreeSet, VecDeque, btree_map::Entry},
 };
 
 pub(crate) type Tables<'a> = BTreeMap<u64, Cow<'a, [u8]>>;
@@ -108,7 +108,13 @@ type State = BTreeMap<Slot, Vec<u64>>;
 impl Graph {
     // A missing slot is unknown. Join by union and widen unstable loop
     // headers to unknown. These are hypotheses for guarded transfers only.
-    fn transfers(&self, f: &Function, data: &Tables<'_>, calls: bool) -> BTreeMap<u64, Vec<u64>> {
+    fn transfers(
+        &self,
+        f: &Function,
+        data: &Tables<'_>,
+        calls: bool,
+        scan: impl Fn(u64) -> Set,
+    ) -> BTreeMap<u64, Vec<u64>> {
         let limits = bounds(f);
         let mut entries = BTreeMap::from([(self.entry, State::new())]);
         let mut queue = VecDeque::from([self.entry]);
@@ -166,6 +172,12 @@ impl Graph {
                     };
                     if !calls {
                         record(*site, target);
+                        if !sites.contains_key(site)
+                            && let Some(base) = relative_base(b, target, &v)
+                            && let Some(found) = scan(base)
+                        {
+                            sites.insert(*site, found);
+                        }
                     }
                     targets.clone()
                 }
@@ -218,11 +230,64 @@ impl Graph {
         f: &Function,
         data: &Tables<'_>,
     ) -> BTreeMap<u64, Vec<u64>> {
-        self.transfers(f, data, true)
+        self.transfers(f, data, true, |_| None)
     }
-    pub(crate) fn jumps(&self, f: &Function, data: &Tables<'_>) -> BTreeMap<u64, Vec<u64>> {
-        self.transfers(f, data, false)
+    pub(crate) fn jumps(
+        &self,
+        f: &Function,
+        data: &Tables<'_>,
+        executable: impl Fn(u64) -> bool,
+        referenced: impl Fn(u64) -> bool,
+    ) -> BTreeMap<u64, Vec<u64>> {
+        self.transfers(f, data, false, |base| {
+            // An enum loaded from memory may have no adjacent range check.
+            // Only propose a contiguous prefix of executable destinations.
+            let mut targets = BTreeSet::new();
+            for index in 0..LIMIT {
+                let address = base.checked_add(index as u64 * 4)?;
+                if index > 0 && referenced(address) {
+                    break;
+                }
+                let Some(offset) = read(data, address, 4) else {
+                    break;
+                };
+                let target = base.wrapping_add_signed(offset as i32 as i64);
+                if !executable(target) {
+                    break;
+                }
+                targets.insert(target);
+            }
+            (targets.len() >= 2).then(|| targets.into_iter().collect())
+        })
     }
+}
+
+// Recognize base + sign_extend(load32(base + index * 4)) on SSA values.
+// Require the same constant base on both sides of the load.
+fn relative_base(b: &Block, target: Id, values: &[Set]) -> Option<u64> {
+    let op = |id: Id| b.values[id].op;
+    let Op::Bin(Binary::Add, x, y) = op(target) else {
+        return None;
+    };
+    for (offset, start) in [(x, y), (y, x)] {
+        if let Some(&[base]) = values[start].as_deref()
+            && let Op::SignExtend(word, 32) = op(offset)
+            && let Op::Load {
+                address, bytes: 4, ..
+            } = op(word)
+            && let Op::Bin(Binary::Add, a, c) = op(address)
+        {
+            for (table, index) in [(a, c), (c, a)] {
+                if values[table].as_deref() == Some(&[base])
+                    && let Op::Bin(Binary::Mul, u, v) = op(index)
+                    && (op(u) == Op::Const(4) || op(v) == Op::Const(4))
+                {
+                    return Some(base);
+                }
+            }
+        }
+    }
+    None
 }
 
 // Recover candidate bounds on the fallthrough of an unsigned range check.

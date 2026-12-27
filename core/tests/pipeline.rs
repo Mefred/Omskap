@@ -1144,6 +1144,33 @@ fn hosted_app_recompiles_stripped_stream_across_abi_variants() -> Result<()> {
 }
 
 #[test]
+fn adjacent_enum_tables_stop_at_the_next_reference() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "adjacent.S");
+    p.discover(|_, _| true)?;
+    let p = Project::open(p.dir)?;
+    let f = &p.data.functions[&p.config.entry];
+    let switches: Vec<_> = f.code.iter().filter(|i| i.op == "Jmp_rm64").collect();
+    assert_eq!(switches.len(), 2);
+    for switch in &switches {
+        assert_eq!(switch.successors.len(), 2);
+        for target in &switch.successors {
+            assert!(
+                f.code
+                    .iter()
+                    .any(|i| i.ip == *target && i.op == "Mov_r32_imm32")
+            );
+        }
+    }
+    assert!(
+        switches[0]
+            .successors
+            .iter()
+            .all(|ip| !switches[1].successors.contains(ip))
+    );
+    Ok(())
+}
+
+#[test]
 fn relative_jump_table_recovers_cases_and_guarded_transfer() -> Result<()> {
     let (_dir, mut p) = build_fixture(false, "jumps.S");
     p.discover(|_, _| true)?;
@@ -1327,6 +1354,36 @@ fn indexed_read_skips_unrelated_bodies_and_checks_identity() -> Result<()> {
             .to_string()
             .contains("hash mismatch")
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Linux user namespaces and bubblewrap"]
+fn hosted_app_checked_buffer_formatting_and_descriptor_polling() -> Result<()> {
+    for fortify in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("format");
+        let mut cc = Command::new("gcc");
+        if fortify {
+            cc.arg("-D_FORTIFY_SOURCE=2");
+        }
+        assert!(
+            cc.args([
+                "-O2",
+                "-s",
+                "-fno-builtin",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/format.c"),
+                "-o"
+            ])
+            .arg(&input)
+            .status()?
+            .success()
+        );
+        let mut p = Project::create(dir.path().join("project"), &input)?;
+        p.discover(|_, _| true)?;
+        let report = omskap_core::ssa::host::rebuild(&mut p, |_| true)?;
+        assert!(report.contains("8 isolated cases passed"), "{report}");
+    }
     Ok(())
 }
 
@@ -1650,6 +1707,8 @@ fn hosted_app_coreutils_regression_matrix() -> Result<()> {
         ("cut", 10),
         ("paste", 10),
         ("uniq", 11),
+        ("tee", 11),
+        ("tr", 11),
     ] {
         let dir = tempfile::tempdir()?;
         let mut p = Project::create(

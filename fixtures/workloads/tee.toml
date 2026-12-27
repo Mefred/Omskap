@@ -1,0 +1,18 @@
+[[case]]
+name = "append to several files"
+args = ["-ai", "first", "second", "new"]
+stdin = "more\n"
+status = 0
+
+[[case]]
+name = "pipe to files"
+args = ["-p", "first", "copy"]
+stdin = "pipe contents\n"
+pipe = true
+status = 0
+
+[[case]]
+name = "continue after file error"
+args = ["missing/out", "second"]
+stdin = "still written\n"
+status = 1

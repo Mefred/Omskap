@@ -57,6 +57,7 @@ static int render_format(U *s,FILE *out,unsigned index,U fmt,U list){
     const char *p=string_at(fmt);
     int total=0;
     while(*p){
+        if(total>16777216)abort();
         if(*p=='%')++p;
         else {
             if(fputc(*p++,out)==EOF)return -1;

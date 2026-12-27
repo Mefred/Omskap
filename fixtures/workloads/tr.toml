@@ -1,0 +1,17 @@
+[[case]]
+name = "translate character classes"
+args = ["[:lower:]", "[:upper:]"]
+stdin = "ABC abc 012\n"
+status = 0
+
+[[case]]
+name = "squeeze and delete"
+args = ["-ds", "0-9", " "]
+stdin = "a12     b    c3\n"
+status = 0
+
+[[case]]
+name = "complement binary filter"
+args = ["-cd", "a-z"]
+stdin_file = "binary"
+status = 0

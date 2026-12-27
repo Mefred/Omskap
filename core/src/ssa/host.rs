@@ -114,6 +114,14 @@ pub(crate) fn adapter(name: &str) -> Option<u8> {
         "iswblank" => 97,
         "freopen" => 98,
         "__ctype_toupper_loc" => 99,
+        "signal" => 100,
+        "setvbuf" => 101,
+        "poll" => 102,
+        "__ctype_tolower_loc" => 103,
+        "__sprintf_chk" => 104,
+        "__snprintf_chk" => 105,
+        "snprintf" => 106,
+        "sprintf" => 107,
         _ => return None,
     })
 }
@@ -266,11 +274,10 @@ fn lift(
     p: &Project,
     file: &object::File<'_>,
     links: &Links,
-    ip: u64,
+    (ip, end): (u64, Option<u64>),
     imports: &mut BTreeMap<u64, String>,
     callbacks: &mut BTreeSet<u64>,
     terminal: &BTreeSet<u64>,
-    end: Option<u64>,
 ) -> Result<Graph> {
     let mut f = p
         .data
@@ -416,11 +423,10 @@ pub fn source(p: &Project) -> Result<String> {
             p,
             &file,
             &links,
-            ip,
+            (ip, ranges.get(&ip).copied()),
             &mut imports,
             &mut taken,
             &terminal,
-            ranges.get(&ip).copied(),
         )
         .with_context(|| format!("Procedure {ip:x}"))?;
         pending.extend(taken.difference(&callbacks).copied());

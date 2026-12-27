@@ -1,6 +1,8 @@
 // Linux x86-64 / glibc adapters. Pointers are translated individually.
 // No guest function pointer or variadic list is passed to native libc.
 #include <getopt.h>
+#include <signal.h>
+#include <poll.h>
 #include <langinfo.h>
 #include <libintl.h>
 #include <locale.h>
@@ -248,6 +250,48 @@ static U extended_service(U *s,unsigned service){
         return file?c:0;
     }
     case 99:return TLS+176;
+    case 100:{
+        if(b>1)abort();
+        void (*old)(int)=signal((int)a,b?SIG_IGN:SIG_DFL);
+        if(old==SIG_ERR)return (U)-1;
+        if(old!=SIG_DFL && old!=SIG_IGN)abort();
+        return old==SIG_IGN;
+    }
+    case 101:
+        if(b || d>16777216)abort();
+        return (uint32_t)setvbuf(stream(a),NULL,(int)c,d);
+    case 102:{
+        struct pollfd descriptors[256];
+        if(b>256)abort();
+        for(U i=0;i<b;i++){
+            descriptors[i].fd=(int)load(a+8*i,4);
+            descriptors[i].events=(short)load(a+8*i+4,2);
+            descriptors[i].revents=0;
+        }
+        int n=poll(descriptors,b,(int)c);
+        if(n>=0)for(U i=0;i<b;i++)store(a+8*i+6,descriptors[i].revents,2);
+        return (uint32_t)n;
+    }
+    case 103:return TLS+192;
+    case 104:case 105:case 106:case 107:{
+        // Never hand a guest format or a pointer into guest storage to libc.
+        U capacity=service==107?(U)-1:service==104?c:b;
+        if(service==105 && capacity>d)abort();
+        char *buf=NULL;
+        size_t len=0;
+        FILE *out=open_memstream(&buf,&len);
+        if(!out)return (uint32_t)-1;
+        int n=formatted(s,out,service==107?1:service==104?3:service==105?4:2);
+        if(fclose(out) || n<0){free(buf);return (uint32_t)-1;}
+        if(service==104 && len>=capacity)abort();
+        if(capacity){
+            U used=len<capacity?len:capacity-1;
+            memcpy(range(a,used+1,1),buf,used);
+            store(a+used,0,1);
+        }
+        free(buf);
+        return (uint32_t)n;
+    }
 
     default:abort();
     }

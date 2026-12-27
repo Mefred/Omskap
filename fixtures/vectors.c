@@ -12,5 +12,14 @@ int main(void) {
     __m256 a = _mm256_castsi256_ps(lo);
     __m256 b = _mm256_castsi256_ps(hi);
     _mm256_storeu_ps((float *)(buf+32), _mm256_add_ps(a,b));
-    return write(1, buf, 64) != 64;
+    if (write(1, buf, 64) != 64) return 2;
+    // Mix wraparound arithmetic with signed and unsigned saturation.
+    __m256i out[] = {
+        _mm256_packs_epi16(lo,hi), _mm256_packus_epi16(hi,lo),
+        _mm256_packs_epi32(lo,hi), _mm256_packus_epi32(hi,lo),
+        _mm256_add_epi8(lo,hi), _mm256_sub_epi8(lo,hi),
+        _mm256_add_epi16(lo,hi), _mm256_sub_epi16(lo,hi),
+        _mm256_mullo_epi16(lo,hi),
+    };
+    return write(1, out, sizeof out) != sizeof out;
 }
