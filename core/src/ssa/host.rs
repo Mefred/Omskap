@@ -151,6 +151,32 @@ pub(crate) fn adapter(name: &str) -> Option<u8> {
         "strnlen" => 134,
         "wcwidth" => 135,
         "iswcntrl" => 136,
+        "opendir" => 137,
+        "readdir" => 138,
+        "closedir" => 139,
+        "dirfd" => 140,
+        "fnmatch" => 141,
+        "statx" => 142,
+        "gethostname" => 143,
+        "tcgetpgrp" => 144,
+        "listxattr" => 145,
+        "llistxattr" => 146,
+        "flistxattr" => 147,
+        "getxattr" => 148,
+        "lgetxattr" => 149,
+        "fgetxattr" => 150,
+        "clock_gettime" => 151,
+        "sigemptyset" => 152,
+        "sigaddset" => 153,
+        "sigismember" => 154,
+        "sigprocmask" => 155,
+        "sigaction" => 156,
+        "localeconv" => 157,
+        "sysconf" => 158,
+        "getrlimit" => 159,
+        "getrandom" => 160,
+        "strxfrm" => 161,
+        "_setjmp" => 162,
         _ => return None,
     })
 }
@@ -184,6 +210,14 @@ fn memory(text: &mut String, file: &object::File<'_>, links: &Links) -> Result<(
     let mut total = 0;
     let mut rw = String::from("static unsigned char *host_region(U a,U n){\n");
     let mut ro = String::from("static const unsigned char *readonly(U a,U n){\n");
+    for (&slot, name) in &links.slots {
+        if adapter(name).is_some() {
+            writeln!(
+                ro,
+                "if(a=={slot}ULL && n==8){{static const U token={slot}ULL;return (const unsigned char*)&token;}}"
+            )?;
+        }
+    }
     for section in file.sections() {
         let name = section.name().unwrap_or("");
         if section.size() == 0 || !matches!(name, ".rodata" | ".data" | ".bss" | ".data.rel.ro") {
@@ -239,7 +273,7 @@ fn memory(text: &mut String, file: &object::File<'_>, links: &Links) -> Result<(
         )?;
     }
     text.push_str(&ro);
-    text.push_str("return stream_fields(a,n);}\n");
+    text.push_str("if(a>=DIRENT_BASE)return dirent_fields(a,n);return stream_fields(a,n);}\n");
     text.push_str(&rw);
     text.push_str(
         "if(n<=sizeof args_area && a-ARGS<=sizeof args_area-n)return args_area+(a-ARGS);
@@ -311,7 +345,10 @@ fn lift(
     file: &object::File<'_>,
     links: &Links,
     (ip, end): (u64, Option<u64>),
-    imports: &mut BTreeMap<u64, String>,
+    (imports, mut guards): (
+        &mut BTreeMap<u64, String>,
+        Option<&mut BTreeMap<u64, String>>,
+    ),
     callbacks: &mut BTreeSet<u64>,
     terminal: &BTreeSet<u64>,
 ) -> Result<Graph> {
@@ -347,8 +384,34 @@ fn lift(
             .with_context(|| format!("Address {pc:x} outside .text"))?;
         let i = Decoder::with_ip(64, raw, pc, 0).decode();
         ensure!(!i.is_invalid(), "Undecodable at {pc:x}");
+        // Import pointers used as data (for example a deallocator passed
+        // to a container) use their GOT slot address as a guest token.
+        if i.is_ip_rel_memory_operand()
+            && i.flow_control() == Flow::Next
+            && let Some((key, name)) = links.target(&i)
+            && adapter(name).is_some()
+        {
+            imports.insert(key, name.into());
+            callbacks.insert(key);
+        }
         if i.mnemonic() == iced_x86::Mnemonic::Lea && i.is_ip_rel_memory_operand() {
             let t = i.ip_rel_memory_address();
+            // A RIP-relative LEA can name a relocated array of function
+            // pointers indexed by non-constant runtime options.
+            if links.relative.contains_key(&t) {
+                for offset in (0..256 * 8).step_by(8) {
+                    let Some(addr) = t.checked_add(offset) else {
+                        break;
+                    };
+                    let Some(&target) = links.relative.get(&addr) else {
+                        break;
+                    };
+                    if !p.data.functions.contains_key(&target) {
+                        break;
+                    }
+                    callbacks.insert(target);
+                }
+            }
             if t >= section.address()
                 && t - section.address() < section.size()
                 && p.data.functions.contains_key(&t)
@@ -375,6 +438,18 @@ fn lift(
             Flow::Return => vec![],
             Flow::IndirectBranch if links.target(&i).is_some() => vec![],
             Flow::IndirectBranch if destinations.contains_key(&pc) => destinations[&pc].clone(),
+            Flow::IndirectBranch
+                if i.op0_kind() == iced_x86::OpKind::Register && end == Some(next) =>
+            {
+                vec![]
+            }
+            _ if guards.is_some() => {
+                guards
+                    .as_mut()
+                    .unwrap()
+                    .insert(pc, format!("Unsupported {flow:?}"));
+                vec![]
+            }
             _ => bail!("Unsupported {flow:?} at {pc:x}"),
         };
         if matches!(
@@ -382,14 +457,22 @@ fn lift(
             Flow::Call | Flow::IndirectCall | Flow::UnconditionalBranch | Flow::IndirectBranch
         ) && let Some((t, name)) = links.target(&i)
         {
-            ensure!(adapter(name).is_some(), "Unbound import {name} at {pc:x}");
-            imports.insert(t, name.into());
-            if i.is_ip_rel_memory_operand() {
-                bindings.insert(pc, t);
-            }
-            if terminates(name) || matches!(flow, Flow::UnconditionalBranch | Flow::IndirectBranch)
-            {
+            if adapter(name).is_none() {
+                let Some(reasons) = guards.as_mut() else {
+                    bail!("Unbound import {name} at {pc:x}")
+                };
+                reasons.insert(pc, format!("Unbound import {name}"));
                 successors.clear();
+            } else {
+                imports.insert(t, name.into());
+                if i.is_ip_rel_memory_operand() {
+                    bindings.insert(pc, t);
+                }
+                if terminates(name)
+                    || matches!(flow, Flow::UnconditionalBranch | Flow::IndirectBranch)
+                {
+                    successors.clear();
+                }
             }
         }
         // A returning call needs its continuation inside the same frame.
@@ -402,11 +485,10 @@ fn lift(
         }
         // Tail callbacks transfer to a separate procedure without pushing
         // another guest return address. Keep local switch arms in this graph.
-        pending.extend(
-            successors
-                .iter()
-                .filter(|t| flow != Flow::IndirectBranch || !f.tail_targets.contains(t)),
-        );
+        pending.extend(successors.iter().filter(|t| {
+            !matches!(flow, Flow::IndirectBranch | Flow::UnconditionalBranch)
+                || !f.tail_targets.contains(t)
+        }));
         f.code.push(Instruction {
             ip: pc,
             bytes: raw[..i.len()].to_vec(),
@@ -415,7 +497,7 @@ fn lift(
             successors,
         });
     }
-    let mut g = Graph::lift(&f)?;
+    let mut g = Graph::lift_checked(&f, guards)?;
     for block in g.blocks.values_mut() {
         if let Some(&key) = block.values.last().and_then(|v| bindings.get(&v.ip)) {
             let id = match block.exit {
@@ -473,6 +555,9 @@ pub(crate) fn kernel_service(number: u64) -> Option<&'static str> {
 }
 
 pub fn source(p: &Project) -> Result<String> {
+    translate(p, None)
+}
+fn translate(p: &Project, mut guards: Option<&mut BTreeMap<u64, String>>) -> Result<String> {
     ensure!(
         p.config.format == "Elf" && p.config.target == "Linux x86-64",
         "Requires Linux ELF"
@@ -506,7 +591,7 @@ pub fn source(p: &Project) -> Result<String> {
             &file,
             &links,
             (ip, ranges.get(&ip).copied()),
-            &mut imports,
+            (&mut imports, guards.as_deref_mut()),
             &mut taken,
             &terminal,
         )
@@ -514,6 +599,10 @@ pub fn source(p: &Project) -> Result<String> {
         pending.extend(taken.difference(&callbacks).copied());
         callbacks.extend(taken);
         pending.extend(graph.call_targets().into_values());
+        pending.extend(graph.blocks.values().filter_map(|b| match b.exit {
+            Exit::Jump(t) if !graph.blocks.contains_key(&t) => Some(t),
+            _ => None,
+        }));
         pending.extend(
             graph
                 .blocks
@@ -535,6 +624,12 @@ pub fn source(p: &Project) -> Result<String> {
     for g in graphs.values_mut() {
         let constants = g.constants();
         for b in g.blocks.values_mut() {
+            if let Some((_, targets)) = &mut b.jump_site
+                && targets.is_empty()
+                && matches!(b.exit, Exit::Indirect(_))
+            {
+                targets.extend(callbacks.iter().copied());
+            }
             if let Exit::Call { target, .. } = b.exit
                 && b.call_candidates.is_empty()
                 && constants.get(&b.address).and_then(|v| v[target]).is_none()
@@ -558,7 +653,13 @@ pub fn source(p: &Project) -> Result<String> {
         include_str!("runtime.c"),
         include_str!("stdio.c"),
         include_str!("host.c"),
-        concat!(include_str!("regex.c"), "\n", include_str!("libc.c"))
+        concat!(
+            include_str!("posix.c"),
+            "\n",
+            include_str!("regex.c"),
+            "\n",
+            include_str!("libc.c")
+        )
     );
     memory(&mut text, &file, &links)?;
     for (&addr, name) in &imports {
@@ -607,7 +708,34 @@ pub fn rebuild(p: &mut Project, mut update: impl FnMut(String) -> bool) -> Resul
 pub(crate) fn publish(
     p: &mut Project,
     code: String,
+    update: impl FnMut(String) -> bool,
+) -> Result<String> {
+    validate(p, code, update, None)
+}
+
+pub fn guarded_source(p: &Project) -> Result<(String, String)> {
+    let mut guards = BTreeMap::new();
+    let code = translate(p, Some(&mut guards))?;
+    let mut summary = format!("{} unsupported sites", guards.len());
+    for (pc, reason) in guards {
+        write!(summary, "\n{pc:x} • {reason}")?;
+    }
+    Ok((code, summary))
+}
+pub fn guarded(p: &mut Project, mut update: impl FnMut(String) -> bool) -> Result<String> {
+    ensure!(
+        update("Lifting partial application with runtime guards".into()),
+        "Canceled"
+    );
+    let (code, summary) = guarded_source(p)?;
+    ensure!(update(summary.lines().next().unwrap().into()), "Canceled");
+    validate(p, code, update, Some(summary))
+}
+fn validate(
+    p: &mut Project,
+    code: String,
     mut update: impl FnMut(String) -> bool,
+    guards: Option<String>,
 ) -> Result<String> {
     let dir = tempfile::tempdir()?;
     application::snapshot(p, dir.path())?;
@@ -616,10 +744,19 @@ pub(crate) fn publish(
         "Canceled"
     );
     let suffix = backend::compile(p, dir.path(), code)?;
-    let name = format!("hosted-{suffix}");
+    let name = if guards.is_some() {
+        format!("hosted-guarded-{suffix}")
+    } else {
+        format!("hosted-{suffix}")
+    };
     let (artifact, report) = match application::compare(p, dir.path(), &mut update) {
         Ok(report) => (Some(name.clone()), format!("{name} • {report}")),
         Err(e) => (None, format!("Hosted SSA rejected • {e:#}")),
+    };
+    let report = if let Some(summary) = guards {
+        format!("Partial SSA • {report}\n{summary}")
+    } else {
+        report
     };
     native::record_run(p, p.config.entry, dir.path(), artifact, report)
 }

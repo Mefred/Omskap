@@ -1947,3 +1947,75 @@ fn forwarded_callbacks_reach_call_and_tail_jump_after_reopen() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Linux namespaces and bubblewrap"]
+fn hosted_app_guarded_rejects_reached_gaps_without_replacing_artifacts() -> Result<()> {
+    use omskap_core::ssa::host;
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("guard");
+    assert!(
+        Command::new("gcc")
+            .args([
+                "-s",
+                "-O2",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/guard.c"),
+                "-o"
+            ])
+            .arg(&input)
+            .status()?
+            .success()
+    );
+    let mut p = Project::create(dir.path().join("project"), &input)?;
+    p.discover(|_, _| true)?;
+    assert!(host::source(&p).is_err());
+    let out = host::guarded(&mut p, |_| true)?;
+    assert!(
+        out.contains("Unbound import getpid")
+            && out.contains("Rdtsc")
+            && out.contains("8 isolated cases passed"),
+        "{out}"
+    );
+    let artifact = p
+        .dir
+        .join(p.data.runs.last().unwrap().artifact.as_ref().unwrap());
+    let before = fs::read(&artifact)?;
+    for arg in ["X", "Y"] {
+        fs::write(
+            p.dir.join("cases.toml"),
+            format!("[[case]]\nname='reach gap'\nargs=['{arg}']\n"),
+        )?;
+        let err = host::guarded(&mut p, |_| true).unwrap_err();
+        assert!(err.to_string().contains("unsupported path at"), "{err}");
+        assert_eq!(fs::read(&artifact)?, before);
+        assert!(p.data.runs.last().unwrap().artifact.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Debian GNU coreutils 9.7 and bubblewrap"]
+fn hosted_app_guarded_ls_from_relocated_comparators() -> Result<()> {
+    use object::Object;
+    let dir = tempfile::tempdir()?;
+    let mut p = Project::create(dir.path().join("ls"), std::path::Path::new("/usr/bin/ls"))?;
+    p.config.optimize = false;
+    p.discover(|_, _| true)?;
+    fs::write(
+        p.dir.join("cases.toml"),
+        include_str!("../../fixtures/workloads/ls.toml"),
+    )?;
+    let report = omskap_core::ssa::host::guarded(&mut p, |_| true)?;
+    assert!(
+        report.contains("15 isolated cases passed") && report.contains("unsupported sites"),
+        "{report}"
+    );
+    let name = p.data.runs.last().unwrap().artifact.as_ref().unwrap();
+    assert!(name.starts_with("hosted-guarded-"));
+    let bytes = fs::read(p.dir.join(name))?;
+    let image = object::File::parse(&*bytes)?;
+    assert!(
+        image.section_by_name(".interp").is_none() && image.section_by_name(".dynamic").is_none()
+    );
+    Ok(())
+}

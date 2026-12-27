@@ -143,6 +143,7 @@ fn emit(text: &mut String, b: &Block) -> Result<()> {
             otherwise,
         } => writeln!(text, "  pc = v{condition} ? {taken}ULL : {otherwise}ULL;")?,
         Exit::Indirect(id) | Exit::Call { target: id, .. } => writeln!(text, "  pc = v{id};")?,
+        Exit::Trap(_) => bail!("Guard in strict backend"),
         Exit::Return(id) => writeln!(
             text,
             "  pc = v{id}; if(!PROCESS && pc==STOP && s[5]==STACK+65536) return s[1];"

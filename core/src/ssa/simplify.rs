@@ -85,7 +85,7 @@ impl Block {
                 visit(number);
                 visit(argument);
             }
-            Exit::Jump(_) => (),
+            Exit::Trap(_) | Exit::Jump(_) => (),
             Exit::Branch { condition: id, .. }
             | Exit::Call { target: id, .. }
             | Exit::Return(id)
@@ -199,6 +199,7 @@ impl Transfer {
                     Exit::Call { target: id, .. } | Exit::Return(id) | Exit::Indirect(id) => {
                         required |= dependencies[id]
                     }
+                    Exit::Trap(_) => (),
                     _ => unreachable!(),
                 }
                 vec![]

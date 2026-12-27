@@ -912,7 +912,10 @@ impl Builder {
     }
 }
 
-pub(super) fn lower(code: &[&Instruction]) -> Result<Vec<Block>> {
+pub(super) fn lower(
+    code: &[&Instruction],
+    mut guards: Option<&mut BTreeMap<u64, String>>,
+) -> Result<Vec<Block>> {
     let mut blocks = Vec::new();
     let mut builder = None;
     for raw in code {
@@ -929,9 +932,31 @@ pub(super) fn lower(code: &[&Instruction]) -> Result<Vec<Block>> {
             raw.ip
         );
         b.ip = raw.ip;
-        let exit = b
-            .instruction(&i)
-            .with_context(|| format!("At {:x}", raw.ip))?;
+        // A guarded build can stop at an unsupported instruction. Never
+        // emit operations partially constructed while trying to lift it.
+        if let Some(reasons) = guards.as_mut()
+            && reasons.contains_key(&raw.ip)
+        {
+            b.b.exit = Exit::Trap(raw.ip);
+            break;
+        }
+        let exit = match b.instruction(&i) {
+            Ok(exit) => exit,
+            Err(error) => {
+                let Some(reasons) = guards.as_mut() else {
+                    return Err(error).with_context(|| format!("At {:x}", raw.ip));
+                };
+                reasons.insert(raw.ip, format!("{error:#}"));
+                // Re-lift the valid prefix from scratch to preserve prior
+                // effects without any partial work from the failing op.
+                let prefix = code.iter().position(|ins| ins.ip == raw.ip).unwrap();
+                blocks = lower(&code[..prefix], None)?;
+                let mut trap = Builder::new(raw.ip);
+                trap.b.exit = Exit::Trap(raw.ip);
+                builder = Some(trap);
+                break;
+            }
+        };
         b.b.exit = exit.unwrap_or(Exit::Jump(i.next_ip()));
         if exit.is_some() {
             blocks.push(builder.take().unwrap().b);

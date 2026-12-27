@@ -120,6 +120,7 @@ pub struct Value {
 }
 #[derive(Clone, Copy, Debug, Serialize, Hash, PartialEq, Eq)]
 pub enum Exit {
+    Trap(u64),
     System {
         resume: u64,
         number: Id,
@@ -155,9 +156,12 @@ pub struct Graph {
 
 impl Graph {
     pub fn lift(f: &Function) -> Result<Self> {
+        Self::lift_checked(f, None)
+    }
+    fn lift_checked(f: &Function, mut guards: Option<&mut BTreeMap<u64, String>>) -> Result<Self> {
         let mut blocks = BTreeMap::new();
         for block in f.blocks() {
-            for mut b in x86::lower(&block.instructions)? {
+            for mut b in x86::lower(&block.instructions, guards.as_deref_mut())? {
                 if matches!(b.exit, Exit::Call { .. })
                     && let Some(site) = b.values.last().map(|v| v.ip)
                 {
@@ -284,6 +288,7 @@ impl Graph {
                     line
                 }
                 Exit::Indirect(id) => format!("Indirect %{id} candidates {:x?}", b.jump_site),
+                Exit::Trap(ip) => format!("Trap at {ip:x}"),
                 Exit::Return(id) => format!("Return %{id}"),
             };
             writeln!(s, "  {exit}\n").unwrap();

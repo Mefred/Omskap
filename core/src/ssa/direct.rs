@@ -41,7 +41,10 @@ pub(super) fn emit(
                         .and_then(|v| v[target])
                         .map(|t| vec![t])
                         .unwrap_or_else(|| b.call_candidates.clone());
-                    if choices.is_empty() || choices.len() > 64 || !choices.iter().all(bound) {
+                    if choices.is_empty()
+                        || choices.len() > if imports.is_some() { 256 } else { 64 }
+                        || !choices.iter().all(bound)
+                    {
                         return Ok(false);
                     }
                     targets.insert((g.entry, b.address), choices);
@@ -123,6 +126,10 @@ pub(super) fn emit(
                         }
                     )?;
                 }
+                Exit::Trap(pc) => writeln!(
+                    text,
+                    "fprintf(stderr,\"Omskap: unsupported path at {pc:x}\\n\"); _Exit(125);"
+                )?,
                 Exit::Return(id) => writeln!(text, "return v{id};")?,
                 Exit::System { number, resume, .. } if imports.is_some() => {
                     let id = services[&(g.entry, b.address)];

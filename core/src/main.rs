@@ -14,7 +14,7 @@ fn emit(text: &str) -> Result<()> {
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().context(
-        "cases DIR [FILE] | benchmark DIR [REPETITIONS] | propose DIR HEX ATTEMPTS | proposals/revert DIR HEX | accept DIR HEX ID | auto/links/host-c/hosted DIR | bolt DIR | ssa-rebuild DIR | coverage DIR | profile DIR meteor/generic/host | ai-plan/ai-graph DIR HEX LIMIT | new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | explore/trace/ssa-export/ssa-reference/ssa-c DIR HEX [ARGS : WORDS] | show/ssa/cfg/source/validate/export/ai DIR HEX",
+        "cases DIR [FILE] | benchmark DIR [REPETITIONS] | propose DIR HEX ATTEMPTS | proposals/revert DIR HEX | accept DIR HEX ID | auto/links/host-c/hosted/guarded/guarded-c DIR | bolt DIR | ssa-rebuild DIR | coverage DIR | profile DIR meteor/generic/host | ai-plan/ai-graph DIR HEX LIMIT | new DIR FILE | scan DIR | list DIR | leaves DIR | buildable DIR | rebuild DIR | explore/trace/ssa-export/ssa-reference/ssa-c DIR HEX [ARGS : WORDS] | show/ssa/cfg/source/validate/export/ai DIR HEX",
     )?;
     let dir: std::path::PathBuf = args.next().context("Missing project directory")?.into();
     if matches!(cmd.as_str(), "cfg" | "show" | "ssa") {
@@ -86,6 +86,18 @@ fn main() -> Result<()> {
     }
     if cmd == "host-c" {
         emit(&ssa::host::source(&p)?)?;
+        return Ok(());
+    }
+    if cmd == "guarded-c" {
+        let (code, report) = ssa::host::guarded_source(&p)?;
+        eprintln!("{report}");
+        return emit(&code);
+    }
+    if cmd == "guarded" {
+        emit(&ssa::host::guarded(&mut p, |s| {
+            eprintln!("{s}");
+            true
+        })?)?;
         return Ok(());
     }
     if cmd == "hosted" {

@@ -116,6 +116,7 @@ static locale_t locale_at(U token){
     return locales[i];
 }
 ADAPTER U extended_service(U *s,unsigned service){
+    if(service>=137)return posix_service(s,service);
     U a=s[8],b=s[7],c=s[3],d=s[2],e=s[9],f=s[10];
     const char *text;
     U result;

@@ -94,7 +94,7 @@ impl Graph {
                     }
                     vec![resume]
                 }
-                Exit::System { .. } | Exit::Return(_) => vec![],
+                Exit::Trap(_) | Exit::System { .. } | Exit::Return(_) => vec![],
             };
             result.insert(ip, vals);
             for next in edges {
