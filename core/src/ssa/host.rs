@@ -383,7 +383,13 @@ fn lift(
         {
             successors.clear();
         }
-        pending.extend(&successors);
+        // Tail callbacks transfer to a separate procedure without pushing
+        // another guest return address. Keep local switch arms in this graph.
+        pending.extend(
+            successors
+                .iter()
+                .filter(|t| flow != Flow::IndirectBranch || !f.tail_targets.contains(t)),
+        );
         f.code.push(Instruction {
             ip: pc,
             bytes: raw[..i.len()].to_vec(),
@@ -491,6 +497,14 @@ pub fn source(p: &Project) -> Result<String> {
         pending.extend(taken.difference(&callbacks).copied());
         callbacks.extend(taken);
         pending.extend(graph.call_targets().into_values());
+        pending.extend(
+            graph
+                .blocks
+                .values()
+                .filter_map(|b| b.jump_site.as_ref())
+                .flat_map(|(_, targets)| targets.iter().copied())
+                .filter(|ip| !graph.blocks.contains_key(ip)),
+        );
         pending.extend(
             graph
                 .blocks

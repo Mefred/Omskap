@@ -1,0 +1,9 @@
+[[case]]
+name="dependency diamond"
+stdin="a b a c b d c d\n"
+status=0
+
+[[case]]
+name="cycle diagnostic"
+stdin="a b b c c a\n"
+status=1

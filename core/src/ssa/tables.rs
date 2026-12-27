@@ -114,9 +114,11 @@ impl Graph {
         data: &Tables<'_>,
         calls: bool,
         scan: impl Fn(u64) -> Set,
+        initial: State,
+        mut observe: impl FnMut(&Block, &State, &[Set]),
     ) -> BTreeMap<u64, Vec<u64>> {
         let limits = bounds(f);
-        let mut entries = BTreeMap::from([(self.entry, State::new())]);
+        let mut entries = BTreeMap::from([(self.entry, initial)]);
         let mut queue = VecDeque::from([self.entry]);
         let mut visits = BTreeMap::<u64, usize>::new();
         let mut sites = BTreeMap::new();
@@ -146,6 +148,7 @@ impl Graph {
                     state.remove(&slot);
                 }
             }
+            observe(b, &state, &v);
             let mut record = |site, id: Id| {
                 if let Some(xs) = &v[id] {
                     sites.insert(site, xs.clone());
@@ -236,7 +239,7 @@ impl Graph {
         f: &Function,
         data: &Tables<'_>,
     ) -> BTreeMap<u64, Vec<u64>> {
-        self.transfers(f, data, true, |_| None)
+        self.transfers(f, data, true, |_| None, State::new(), |_, _, _| {})
     }
     pub(crate) fn jumps(
         &self,
@@ -245,26 +248,33 @@ impl Graph {
         executable: impl Fn(u64) -> bool,
         referenced: impl Fn(u64) -> bool,
     ) -> BTreeMap<u64, Vec<u64>> {
-        self.transfers(f, data, false, |base| {
-            // An enum loaded from memory may have no adjacent range check.
-            // Only propose a contiguous prefix of executable destinations.
-            let mut targets = BTreeSet::new();
-            for index in 0..LIMIT {
-                let address = base.checked_add(index as u64 * 4)?;
-                if index > 0 && referenced(address) {
-                    break;
+        self.transfers(
+            f,
+            data,
+            false,
+            |base| {
+                // An enum loaded from memory may have no adjacent range check.
+                // Only propose a contiguous prefix of executable destinations.
+                let mut targets = BTreeSet::new();
+                for index in 0..LIMIT {
+                    let address = base.checked_add(index as u64 * 4)?;
+                    if index > 0 && referenced(address) {
+                        break;
+                    }
+                    let Some(offset) = read(data, address, 4) else {
+                        break;
+                    };
+                    let target = base.wrapping_add_signed(offset as i32 as i64);
+                    if !executable(target) {
+                        break;
+                    }
+                    targets.insert(target);
                 }
-                let Some(offset) = read(data, address, 4) else {
-                    break;
-                };
-                let target = base.wrapping_add_signed(offset as i32 as i64);
-                if !executable(target) {
-                    break;
-                }
-                targets.insert(target);
-            }
-            (targets.len() >= 2).then(|| targets.into_iter().collect())
-        })
+                (targets.len() >= 2).then(|| targets.into_iter().collect())
+            },
+            State::new(),
+            |_, _, _| {},
+        )
     }
 }
 
@@ -333,4 +343,108 @@ fn bounds(f: &Function) -> BTreeMap<u64, (Slot, u64)> {
         }
     }
     result
+}
+
+// Collect executable addresses passed through SysV integer arguments.
+// Evidence is additive: another call site may supply a different callback.
+// Never use these sets to fold a branch or eliminate the runtime target guard.
+pub(crate) fn callbacks(
+    functions: &mut BTreeMap<u64, Function>,
+    data: &Tables<'_>,
+    dirty: &mut BTreeSet<u64>,
+    mut progress: impl FnMut(usize, usize) -> bool,
+) {
+    use iced_x86::{Decoder, Mnemonic};
+    let mut queue = BTreeSet::new();
+    let mut inputs = BTreeMap::<u64, State>::new();
+    for (&address, f) in functions.iter() {
+        if !f.calls.is_empty()
+            && f.code.iter().any(|raw| {
+                if !raw.op.starts_with("Lea_") {
+                    return false;
+                }
+                let i = Decoder::with_ip(64, &raw.bytes, raw.ip, 0).decode();
+                i.mnemonic() == Mnemonic::Lea
+                    && i.is_ip_rel_memory_operand()
+                    && functions.contains_key(&i.ip_rel_memory_address())
+            })
+        {
+            queue.insert(address);
+        }
+    }
+    while let Some(ip) = queue.pop_first() {
+        if !progress(functions.len(), queue.len() + 1) {
+            break;
+        }
+        let f = &functions[&ip];
+        let Ok(graph) = Graph::lift(f) else { continue };
+        let mut sites = BTreeMap::<u64, BTreeSet<u64>>::new();
+        let initial = inputs.get(&ip).cloned().unwrap_or_default();
+        graph.transfers(
+            f,
+            data,
+            false,
+            |_| None,
+            initial,
+            |block, state, v| {
+                let (site, targets) = match &block.exit {
+                    Exit::Call { target, .. } => {
+                        (block.values.last().map(|v| v.ip), v[*target].as_deref())
+                    }
+                    Exit::Indirect(target) => {
+                        (block.jump_site.as_ref().map(|x| x.0), v[*target].as_deref())
+                    }
+                    Exit::Jump(t) if f.tail_targets.contains(t) => {
+                        (None, Some(std::slice::from_ref(t)))
+                    }
+                    _ => return,
+                };
+                let Some(targets) = targets else { return };
+                if targets.len() > 64 {
+                    return;
+                }
+                for &callee in targets {
+                    if !functions.contains_key(&callee) {
+                        continue;
+                    }
+                    if let Some(site) = site {
+                        sites.entry(site).or_default().insert(callee);
+                    }
+                    for slot in [8, 7, 3, 2, 9, 10] {
+                        let Some(values) = state.get(&slot) else {
+                            continue;
+                        };
+                        for &arg in values.iter().filter(|a| functions.contains_key(a)) {
+                            let known = inputs.entry(callee).or_default().entry(slot).or_default();
+                            if known.len() < 64 && !known.contains(&arg) {
+                                known.push(arg);
+                                queue.insert(callee);
+                            }
+                        }
+                    }
+                }
+            },
+        );
+        let f = functions.get_mut(&ip).unwrap();
+        for raw in &mut f.code {
+            let Some(found) = sites.get(&raw.ip) else {
+                continue;
+            };
+            for &target in found {
+                let changed = match raw.op.as_str() {
+                    "Call_rm64" => f.candidate_calls.entry(raw.ip).or_default().insert(target),
+                    "Jmp_rm64" if target != ip && !raw.successors.contains(&target) => {
+                        raw.successors.push(target);
+                        f.tail_targets.insert(target);
+                        true
+                    }
+                    _ => false,
+                };
+                if changed {
+                    f.calls.insert(target);
+                    dirty.insert(ip);
+                }
+            }
+        }
+    }
 }

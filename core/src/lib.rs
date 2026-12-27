@@ -255,6 +255,7 @@ impl Project {
         queue.extend(observed.values().flatten().map(|&a| (a, "emulated call")));
         let mut dirty = BTreeSet::new();
         let mut seen = BTreeSet::new();
+        let mut stopped = false;
         while let Some((address, evidence)) = queue.pop_front() {
             // Record corroborating evidence even for visited or restored targets.
             if let Some(f) = self.data.functions.get_mut(&address)
@@ -268,6 +269,7 @@ impl Project {
             }
             let count = self.data.functions.len();
             if !progress(count, queue.len() + 1) {
+                stopped = true;
                 break;
             }
             let previous = self.data.functions.get(&address);
@@ -525,6 +527,9 @@ impl Project {
                 self.checkpoint(Some(&dirty))?;
                 dirty.clear();
             }
+        }
+        if !stopped && file.format() == object::BinaryFormat::Elf {
+            ssa::tables::callbacks(&mut self.data.functions, &tables, &mut dirty, progress);
         }
         self.checkpoint(Some(&dirty))
     }

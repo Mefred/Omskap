@@ -1714,6 +1714,7 @@ fn hosted_app_coreutils_regression_matrix() -> Result<()> {
         ("join", 10),
         ("base64", 11),
         ("base32", 10),
+        ("tsort", 10),
     ] {
         let dir = tempfile::tempdir()?;
         let mut p = Project::create(
@@ -1912,6 +1913,29 @@ fn hosted_app_syscalls_across_bare_entry_and_glibc_startup() -> Result<()> {
                 && report.contains("pipe • exit 0 • 262144 out"),
             "{report}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn forwarded_callbacks_reach_call_and_tail_jump_after_reopen() -> Result<()> {
+    let (_dir, mut p) = build_fixture(false, "forward.S");
+    p.discover(|_, _| true)?;
+    let mut p = Project::open(p.dir)?;
+    for _ in 0..2 {
+        let apply = p
+            .data
+            .functions
+            .values()
+            .find(|f| f.code.iter().any(|i| i.op == "Call_rm64"))
+            .unwrap();
+        let targets = apply.candidate_calls.values().next().unwrap();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets, &apply.tail_targets);
+        let jump = apply.code.iter().find(|i| i.op == "Jmp_rm64").unwrap();
+        assert_eq!(jump.successors, targets.iter().copied().collect::<Vec<_>>());
+        assert_eq!(apply.calls, *targets);
+        p.discover(|_, _| true)?;
     }
     Ok(())
 }
